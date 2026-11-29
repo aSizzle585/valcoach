@@ -1,0 +1,39 @@
+# Copy to config.toml and edit. Every key is optional; defaults live in src/valcoach/config.py.
+
+# data_dir = "data"           # matches, clips, reports, SQLite (relative to project root)
+
+[obs]
+host = "localhost"
+port = 4455
+password = ""                 # OBS > Tools > WebSocket Server Settings > Show Connect Info
+manage_recording = true       # ValCoach starts/stops OBS recording for each match
+
+[watcher]
+poll_seconds = 2.0
+postgame_delay_seconds = 20.0
+queues = ["competitive", "unrated", "swiftplay", "premier", "spikerush"]
+record_custom_games = false
+auto_analyze = true           # run the coach automatically after each match
+
+[scoring]
+max_flagged_rounds = 4        # caps clips + AI cost per match
+min_score = 2.0
+trade_window_ms = 3000
+
+[media]
+ffmpeg = ""                   # empty = auto-detect
+clip_pre_seconds = 20.0
+clip_post_seconds = 4.0
+keep_full_recording = true    # set false once clips line up with your deaths
+extra_offset_ms = 0           # nudge if clips are consistently early (+) or late (-)
+
+[coach]
+provider = "openai"           # "openai" (OPENAI_API_KEY) or "anthropic" (ANTHROPIC_API_KEY)
+model = ""                    # empty = gpt-6.2-sol; try "gpt-6.2-astra" for deeper (pricier) coaching
+effort = "high"               # reasoning effort: low / medium / high / xhigh / max
+send_frames = true
+
+[riot]
+shard = ""                    # na / eu / ap / kr; empty = auto-detect from ShooterGame.log
+region = ""
+client_version = ""
