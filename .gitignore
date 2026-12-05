@@ -12,3 +12,6 @@ config.toml
 __pycache__/
 *.egg-info/
 .pytest_cache/
+
+# Documents (backstop: no PDFs in the repo)
+*.pdf
