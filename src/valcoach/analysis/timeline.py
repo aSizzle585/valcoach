@@ -72,8 +72,20 @@ class RoundView:
         return [k for k in self.kills if k.killer == self.me]
 
     @property
+    def start_game_ms(self) -> int | None:
+        """Game time when the round clock started, worked out from any kill."""
+        return self.kills[0].game_ms - self.kills[0].round_ms if self.kills else None
+
+    @property
     def end_game_ms(self) -> int | None:
-        return self.kills[-1].game_ms if self.kills else None
+        """Game time the round ended, when the data pins it down: the last kill of an
+        elimination, or the defuse. None for other endings (detonation, time-out)."""
+        code = (self.result_code or "").lower()
+        if code == "elimination" and self.kills:
+            return self.kills[-1].game_ms
+        if code == "defuse" and self.defuse_ms and self.start_game_ms is not None:
+            return self.start_game_ms + self.defuse_ms
+        return None
 
 
 class MatchView:
@@ -249,30 +261,63 @@ class ScoreEvent:
     enemy: int
 
 
-def estimate_offset_ms(match: MatchView, score_events: list[ScoreEvent], poll_ms: int = 2000) -> tuple[int, int]:
+# Riot's presence shows the new score a few seconds after a round really ends.
+# Measured on a live Swiftplay match (2026-12-05): 2-6 s including the 2 s
+# polling lag, median ~5 s. This is the part beyond half a poll.
+SCORE_DELAY_MS = 4000
+
+# gameStartMillis is set around agent select, so kill game times run behind the
+# wall clock by agent select + loading: 64.6 s in that Swiftplay match, more in
+# competitive. Anything beyond this means the events belong to another match.
+MAX_OFFSET_MS = 5 * 60_000
+
+
+def estimate_offset_ms(
+    match: MatchView, score_events: list[ScoreEvent], poll_ms: int = 2000, delay_ms: int = SCORE_DELAY_MS
+) -> tuple[int | None, int]:
     """Constant offset between (gameStartMillis + kill.gameTime) and local wall clock.
 
-    For each round that ended on a kill, the watcher saw the score total go to
-    round_num + 1 shortly after that kill. Median over rounds; poll lag halved.
-    Returns (offset_ms, samples).
+    The watcher sees the score total reach round_num + 1 shortly after each round
+    ends. For every round whose end the data pins down (elimination or defuse):
+    offset = score seen - round end - Riot's score delay - half a poll. Median over rounds.
+    Returns (offset_ms, samples); offset_ms is None when no round was usable or
+    the median is implausible.
     """
     first_seen: dict[int, int] = {}
     for ev in sorted(score_events, key=lambda e: e.t_epoch_ms):
         first_seen.setdefault(ev.ally + ev.enemy, ev.t_epoch_ms)
     diffs = []
     for r in match.rounds:
-        if (r.result_code or "").lower() != "elimination" or r.end_game_ms is None:
-            continue
         seen = first_seen.get(r.num + 1)
-        if seen is None:
+        if r.end_game_ms is None or seen is None:
             continue
-        diffs.append(seen - (match.game_start_ms + r.end_game_ms) - poll_ms // 2)
+        diffs.append(seen - (match.game_start_ms + r.end_game_ms) - delay_ms - poll_ms // 2)
     if not diffs:
-        return 0, 0
+        return None, 0
     med = int(statistics.median(diffs))
-    if abs(med) > 60_000:  # implausible; probably mismatched events
-        return 0, 0
+    if abs(med) > MAX_OFFSET_MS:
+        return None, len(diffs)
     return med, len(diffs)
+
+
+def choose_offset(
+    match: MatchView, score_events: list[ScoreEvent], ingame_start_ms: int | None, poll_ms: int = 2000
+) -> tuple[int, str]:
+    """Picks the video alignment offset. Returns (offset_ms, how it was found).
+
+    1. From the watcher's score log (accurate to about a second).
+    2. Else from when the watcher saw the match start: game time 0 is close to
+       that moment (1.3 s after it in the first live test).
+    3. Else 0, which is about a minute off; the user can pass --offset-ms.
+    """
+    off, n = estimate_offset_ms(match, score_events, poll_ms)
+    if off is not None:
+        return off, f"offset {off / 1000:.1f}s from {n} round(s) of score changes"
+    why = f"{n} score change(s) gave an implausible offset" if n else "no usable score changes"
+    if ingame_start_ms is not None and abs(ingame_start_ms - match.game_start_ms) <= MAX_OFFSET_MS:
+        off = ingame_start_ms - match.game_start_ms
+        return off, f"{why}; using when the watcher saw the match start (offset {off / 1000:.1f}s)"
+    return 0, f"{why} and no watcher session; assuming 0 offset, so clips may be ~1 min early (use --offset-ms)"
 
 
 def to_video_time(

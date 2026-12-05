@@ -12,7 +12,7 @@ import httpx
 from rich.console import Console
 
 from .analysis.scoring import highlights, select_bad_rounds
-from .analysis.timeline import MatchView, ScoreEvent, Segment, estimate_offset_ms, fmt_ms, to_video_time
+from .analysis.timeline import MatchView, ScoreEvent, Segment, choose_offset, fmt_ms, to_video_time
 from .coach.client import CoachError, coach_match, estimate_cost, estimate_tokens, model_for
 from .coach.packet import FrameRef, RoundMedia, build_packet
 from .config import Config
@@ -21,7 +21,7 @@ from .reference.benchmarks import load_benchmarks
 from .report.html import render_report
 from .riot.assets import Assets
 from .riot.models import MatchDetails
-from .sessions import Session, find_sessions
+from .sessions import Session, sessions_for_match
 from .sources import RiotClientSource
 from .storage import Store
 
@@ -141,24 +141,28 @@ class Pipeline:
     # ------------------------------------------------------------------------------
     def _recordings(
         self, mv: MatchView, video: Path | None, video_start_ms: int | None
-    ) -> tuple[list[Segment], list[ScoreEvent], list[Path]]:
+    ) -> tuple[list[Segment], list[ScoreEvent], list[Path], int | None]:
+        """Video segments, the watcher's score log, recordings safe to delete, and
+        when the watcher saw the match start (None if no watcher session matches).
+
+        The score log and start time are used for alignment even with --video, e.g.
+        when the watcher ran with manage_recording = false."""
+        info = mv.details.match_info
+        sessions = sessions_for_match(self.cfg.sessions_dir, info.game_start_millis, info.game_length_millis)
+        events = [e for s in sessions for e in s.score_events()]
+        ingame_start = min((s.started_epoch_ms for s in sessions), default=None)
         if video:
             if not video.exists():
                 raise PipelineError(f"Video not found: {video}")
             start = video_start_ms if video_start_ms is not None else video_start_from_file(video)
-            return [Segment(video, start)], [], []
-        info = mv.details.match_info
-        sessions = find_sessions(
-            self.cfg.sessions_dir, info.game_start_millis, info.game_start_millis + info.game_length_millis
-        )
-        segments, events, managed = [], [], []
+            return [Segment(video, start)], events, [], ingame_start
+        segments, managed = [], []
         for s in sessions:
-            events += s.score_events()
             for seg, is_managed in s.video_segments():
                 segments.append(seg)
                 if is_managed:
                     managed.append(seg.path)
-        return segments, events, managed
+        return segments, events, managed, ingame_start
 
     def _media(
         self,
@@ -170,7 +174,7 @@ class Pipeline:
         offset_ms: int | None,
     ) -> tuple[dict[int, RoundMedia], list[Path]]:
         cfg, con = self.cfg, self.console
-        segments, events, managed = self._recordings(mv, video, video_start_ms)
+        segments, events, managed, ingame_start = self._recordings(mv, video, video_start_ms)
         if not segments:
             con.print("[yellow]No recording found for this match; coaching from match data only.[/]")
             return {}, []
@@ -179,9 +183,10 @@ class Pipeline:
             seg.duration_s = probe_duration(ffprobe, seg.path)
 
         if offset_ms is None:
-            offset_ms, n = estimate_offset_ms(mv, events, int(cfg.watcher.poll_seconds * 1000))
-            con.print(f"Alignment: offset {offset_ms} ms from {n} round(s)" if n else
-                      "Alignment: no score events; assuming 0 offset (use --offset-ms to adjust)")
+            offset_ms, how = choose_offset(mv, events, ingame_start, int(cfg.watcher.poll_seconds * 1000))
+            con.print(f"Alignment: {how}")
+        else:
+            con.print(f"Alignment: offset {offset_ms / 1000:.1f}s (from --offset-ms)")
         offset_ms += cfg.media.extra_offset_ms
 
         media: dict[int, RoundMedia] = {}

@@ -91,3 +91,22 @@ def find_sessions(root: Path, start_ms: int, end_ms: int, slack_ms: int = 10 * 6
         if s.started_epoch_ms <= end_ms + slack_ms and ended >= start_ms - slack_ms:
             out.append(s)
     return out
+
+
+def sessions_for_match(root: Path, game_start_ms: int, game_length_ms: int, min_overlap_ms: int = 30_000) -> list[Session]:
+    """Watcher sessions that recorded this match (usually one; more if the game restarted).
+
+    Riot's gameStartMillis is set around agent select, and the match ends after
+    game start + game length (plus agent select and loading). So a session counts if:
+    - it was still in game at least min_overlap_ms after game start. That leaves out
+      the previous match's session when you queue back to back: it ended before
+      this agent select began.
+    - it started before game start + game length. That leaves out the next match's
+      session, which can only start after this match ended.
+    """
+    out = []
+    for s in find_sessions(root, game_start_ms, game_start_ms + game_length_ms, slack_ms=0):
+        in_game_after_start = (s.ended_epoch_ms or now_ms()) - max(s.started_epoch_ms, game_start_ms)
+        if in_game_after_start >= min_overlap_ms:
+            out.append(s)
+    return out
