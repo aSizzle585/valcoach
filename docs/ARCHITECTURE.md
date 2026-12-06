@@ -70,7 +70,7 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 
 - **Capture:** one bundled-ffmpeg subprocess capturing the monitor that shows VALORANT, with one of two OS screen-capture APIs (never a window, so nothing touches the game process):
   - `dda`: Desktop Duplication (`ddagrab`). Native resolution only: this ffmpeg has no working GPU scaler for its frames.
-  - `wgc`: Windows Graphics Capture (`gfxcapture`), which can downscale inside the capture on the GPU. When it does, a second native-resolution WGC capture at 4 fps feeds the HUD.
+  - `wgc`: Windows Graphics Capture (`gfxcapture`), which can downscale inside the capture on the GPU. When it does, the HUD comes from native-resolution WGC captures at 4 fps: either one of the whole screen cropped on the CPU (`hud_capture = "full"`, Phase 2) or one per HUD region cropped inside the capture, with the archive encoded straight from GPU textures (`"crop"`, Phase 3a; the default is chosen by the in-game A/B).
   - **Default: `wgc`, downscaled to 1080p inside the capture, 30 fps, CQ 28**, picked by the in-game A/B (MIGRATION.md, Phase 2 results). Most of the old FPS loss came from grabbing full-resolution frames. Shrinking them inside WGC before anything copies them cuts the uncapped loss from −15.5% (DDA 1440p60) to about −5%. At a 144 cap, median FPS doesn't change. The present mode stays Hardware: Independent Flip.
   - Known cost: the second, native-resolution HUD capture lowers 1% lows at a 144 cap by about 8%. Phase 3 measures alternatives (in-capture crops, fewer archived regions or a lower archive rate, a DDA HUD source).
 - **Encode:** chosen by really encoding a few test frames with each, in this order: `h264_nvenc`, `h264_amf`, `h264_qsv`, then `libx264` (CPU, capped at 1080p30 and 2 threads). If ffmpeg dies at start-up with one, the next is tried. There's a keyframe every second.
@@ -211,7 +211,7 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 
 This fixes v0.1, which billed cached tokens at the full input price. Each `api_calls` row stores the normalized fields plus the raw usage JSON.
 
-**Knowledge base** (`coach/knowledge/`): Markdown fundamentals, map and agent notes, and `benchmarks.json`, loaded in a fixed order with a content hash logged per call.
+**Knowledge base** (`coach/kb/`, committed and shipped inside the exe): Markdown fundamentals, map and agent notes, and `benchmarks.json`, loaded in a fixed order with a content hash logged per call.
 
 **Output schema (`CoachReport` v2):**
 - `match_summary`, `focus_for_next_match`, `positives`
@@ -308,7 +308,7 @@ src/valcoach/
     keys.py            env-var provider/key selection
     pricing.py
     providers/         openai.py, anthropic.py
-    prompts.py  packet.py  frames.py (get_frames tool)  conversation.py  knowledge/
+    prompts.py  packet.py  frames.py (get_frames tool)  conversation.py  kb/
   app/                 server.py, static/, voice/
 packaging/             PyInstaller spec, ffmpeg trim script, release checklist
 tests/

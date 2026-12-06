@@ -5,8 +5,16 @@ Capture backends:
   no working GPU scaler for its frames (`scale_d3d11` fails to create its output texture).
 - `wgc`: Windows Graphics Capture (`gfxcapture`) of a monitor (never a window, so nothing ever
   touches the game process). It can downscale inside the capture, on the GPU. When it
-  downscales, a second native-resolution WGC capture at the HUD rate feeds the HUD tap.
+  downscales, the HUD comes from separate native-resolution WGC captures at the HUD rate.
 - `synthetic`: an ffmpeg test pattern, paced to real time. Used by the tests (no screen, no GPU).
+
+HUD capture (`hud_capture`):
+- `full`: one native capture of the whole screen at the HUD rate (or a split of the main capture),
+  downloaded whole to system memory, then cropped on the CPU. Phase 2's design: at the 144 cap it
+  cost 8% in 1% lows.
+- `crop`: one native WGC capture per HUD region, cropped inside the capture on the GPU (pixel-exact
+  against a CPU crop). Archive crops go straight from GPU textures to NVENC/AMF; only the live tap's
+  crops are ever downloaded. `synthetic` emulates it with a crop right after the pattern.
 """
 
 from __future__ import annotations
@@ -35,6 +43,7 @@ class RecorderSettings:
     segment_seconds: float = 2.0
     buffer_seconds: float = 240.0   # the ring: ~4 minutes
     hud_fps: int = 4
+    hud_capture: str = "full"       # full | crop (see the module docstring)
     hud_tap: bool = True            # native-resolution crops to the live readers, over a pipe
     tap_regions: tuple[str, ...] = LIVE_TAP_REGIONS
     hud_archive: bool = True        # native crops saved near-lossless for post-match readers
@@ -49,6 +58,10 @@ class RecorderSettings:
     def __post_init__(self) -> None:
         if self.backend not in ("dda", "wgc", "synthetic"):
             raise ValueError(f"unknown capture backend: {self.backend}")
+        if self.hud_capture not in ("full", "crop"):
+            raise ValueError(f"unknown HUD capture mode: {self.hud_capture}")
+        if self.hud_capture == "crop" and self.backend == "dda":
+            raise ValueError("in-capture HUD crops need the wgc backend")
         if self.fps <= 0 or self.hud_fps <= 0 or self.fps < self.hud_fps:
             raise ValueError("fps must be positive and at least the HUD rate")
         if self.segment_seconds <= 0 or self.buffer_seconds < 2 * self.segment_seconds:
@@ -79,6 +92,13 @@ PRESETS: dict[str, RecorderSettings] = {
     "wgc-1080p30-cq28": RecorderSettings(backend="wgc", height=1080, fps=30, cq=28),
     "wgc-1080p30-cq28-nohud": RecorderSettings(backend="wgc", height=1080, fps=30, cq=28,
                                                hud_tap=False, hud_archive=False),
+    # Phase 3: the HUD's 1% low cost at the 144 cap. Crops taken inside the capture, archive encoded
+    # from GPU textures; then without the archive, and at 2 fps, to isolate what is left.
+    "wgc-1080p30-cq28-hudcrop": RecorderSettings(backend="wgc", height=1080, fps=30, cq=28, hud_capture="crop"),
+    "wgc-1080p30-cq28-hudcrop-taponly": RecorderSettings(backend="wgc", height=1080, fps=30, cq=28,
+                                                         hud_capture="crop", hud_archive=False),
+    "wgc-1080p30-cq28-hudcrop-2fps": RecorderSettings(backend="wgc", height=1080, fps=30, cq=28,
+                                                      hud_capture="crop", hud_fps=2),
 }
 # Picked by the in-game A/B (MIGRATION.md, Phase 2 results, 2026-12-06): WGC downscaling to 1080p inside the
 # capture, 30 fps, CQ 28. Uncapped -4.3% median FPS (DDA at 1440p60: -15.5%), median unchanged at a 144 cap,

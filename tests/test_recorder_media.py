@@ -33,11 +33,12 @@ def ff():
     return f
 
 
-@pytest.fixture(scope="module")
-def session(ff, tmp_path_factory):
-    """One 8 s recording; a kill at ~4.5 s protects [kill-1.5, kill+1.5] while recording continues."""
+@pytest.fixture(scope="module", params=["full", "crop"])
+def session(ff, tmp_path_factory, request):
+    """One 8 s recording per HUD capture mode; a kill at ~4.5 s protects [kill-1.5, kill+1.5] while
+    recording continues."""
     root = tmp_path_factory.mktemp("rec")
-    rec = Recorder(SETTINGS, root=root / "buffer", log_dir=root / "logs", ffmpeg=ff,
+    rec = Recorder(SETTINGS.with_(hud_capture=request.param), root=root / "buffer", log_dir=root / "logs", ffmpeg=ff,
                    encoders_available=["libx264"], hud_queue_size=1000)
     spans, oldest_lag = [], []
     rec.start()

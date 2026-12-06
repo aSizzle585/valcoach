@@ -643,7 +643,7 @@ def _mean(vals):
 
 def summary_text(meta: dict, per_variant: dict, off_all: list[dict], discarded: list[dict] | None = None,
                  presets: list[str] | None = None) -> str:
-    L = ["ValCoach Phase 2 recorder A/B", f"date: {meta['date']}  label: {meta['label']}",
+    L = ["ValCoach recorder A/B", f"date: {meta['date']}  label: {meta['label']}",
          f"screen: {meta['screen']}  encoders: {meta['encoders']}  phase: {meta['phase_s']}s "
          f"(first {meta['settle_s']}s not measured)  rounds: {meta['rounds']}  presentmon: {meta['presentmon']}"]
     if meta.get("note"):
@@ -686,8 +686,9 @@ def summary_text(meta: dict, per_variant: dict, off_all: list[dict], discarded: 
         problems = [r for r in rec if r.get("error") or (r.get("runs") or 1) > 1 or r.get("gaps")]
         if problems:
             L.append(f"  ! recorder issues: {problems}")
-        per_round = [(e["round"], e["change_pct"]["fps_median"], e["off_phases"]) for e in ok]
-        L.append(f"  per measurement (round, FPS chg%, off phases used): {per_round}  "
+        per_round = [(e["round"], e["change_pct"]["fps_median"], e["change_pct"].get("fps_1pct_low"),
+                      e["off_phases"]) for e in ok]
+        L.append(f"  per measurement (round, FPS chg%, 1% low chg%, off phases used): {per_round}  "
                  f"encoder: {rec[0].get('encoder')} size: {rec[0].get('size')} fps: {rec[0].get('fps')}")
     if discarded:
         L.append("")

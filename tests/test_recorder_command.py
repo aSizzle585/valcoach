@@ -51,6 +51,31 @@ def test_wgc_downscale_happens_inside_the_capture_with_a_native_hud_capture():
     assert plan.out_size == (1920, 1080) and plan.fps == 30
 
 
+def test_in_capture_hud_crops_copy_only_the_hud_and_archive_from_gpu_textures():
+    plan = build(PRESETS["wgc-1080p30-cq28-hudcrop"])
+    g = graph(plan)
+    # The main capture plus one per HUD region; none of them copies the whole native screen.
+    assert g.count("gfxcapture=") == 5 and "[hud0]" not in g
+    assert ("gfxcapture=monitor_idx=0:capture_cursor=0:max_framerate=4:crop_left=1840:crop_top=106"
+            ":crop_right=0:crop_bottom=508,fps=4,fps=4:round=up,split=2[c1t][c1a]") in g
+    assert "crop_left=520:crop_top=0:crop_right=520:crop_bottom=1294" in g       # top, 1520x146
+    assert "crop_left=0:crop_top=1252:crop_right=0:crop_bottom=0" in g           # bottom, 2560x188
+    assert g.count("hwdownload") == 2                       # only the two tap crops leave the GPU
+    assert "[c0t]hwdownload,format=bgra,format=bgr24[t0]" in g and "[c0a]null[a0]" in g
+    assert "fps=4:round=up,null[a2]" in g                   # minimap: archive only, straight to NVENC
+    assert "xstack=inputs=2" in g and plan.tap.width * plan.tap.height > 0
+    assert [b.name for b in plan.archive_boxes] == ["top", "killfeed", "minimap", "bottom"]
+
+
+def test_in_capture_hud_crops_download_for_encoders_that_cannot_take_gpu_frames():
+    g = graph(build(PRESETS["wgc-1080p30-cq28-hudcrop"], enc="libx264"))
+    assert g.count("hwdownload") == 1 + 2 + 4               # video + tap + archive
+    g = graph(build(PRESETS["wgc-1080p30-cq28-hudcrop-taponly"]))
+    assert g.count("gfxcapture=") == 3 and "[a0]" not in g
+    g = graph(build(PRESETS["wgc-1080p30-cq28-hudcrop-2fps"]))
+    assert "max_framerate=2:crop_left" in g and "fps=2:round=up" in g
+
+
 def test_dda_cannot_downscale_on_the_gpu():
     with pytest.raises(ValueError, match="wgc"):
         build(RecorderSettings(backend="dda", height=1080))
@@ -87,6 +112,13 @@ def test_every_preset_builds():
     for name, s in PRESETS.items():
         plan = build(s)
         assert plan.argv[0] == str(FF), name
+
+
+def test_settings_validation_of_the_hud_capture_mode():
+    with pytest.raises(ValueError, match="wgc"):
+        RecorderSettings(backend="dda", hud_capture="crop")
+    with pytest.raises(ValueError, match="HUD capture"):
+        RecorderSettings(hud_capture="window")
 
 
 def test_settings_validation():

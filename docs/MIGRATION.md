@@ -1,6 +1,6 @@
 # Migration plan: v0.1 → v0.2
 
-> **Status:** Phases 0 and 1 are done. Phase 1's OpenAI live checks ran (results below); the Anthropic live checks are **pending a key**. **Phase 2 is done.** The default recorder is WGC capture shrunk to 1080p inside the capture, at 30 fps, CQ 28. Uncapped it costs −4.3% median FPS; at the 144 cap there's no median loss. It writes 42 MB/min. Two items carry forward: 1% lows at the cap drop 8% while the HUD tap is on (Phase 3 starts by fixing this), and the full-match check hasn't been run yet. Phase 3 is next.
+> **Status:** Phases 0 and 1 are done. Phase 1's OpenAI live checks ran (results below); the Anthropic live checks are **pending a key**. **Phase 2 is done.** The default recorder is WGC capture shrunk to 1080p inside the capture, at 30 fps, CQ 28. Uncapped it costs −4.3% median FPS; at the 144 cap there's no median loss. It writes 42 MB/min. Two items carry forward: 1% lows at the cap drop 8% while the HUD tap is on, and the full-match check hasn't been run yet. **Phase 3 is split into 3a (HUD capture cost, layout detection, readers, events, HUD accuracy) and 3b (minimap).** 3a has started: the in-capture HUD crop is built and waiting for your in-game A/B (commands at the start of Phase 3a).
 > Target design: [ARCHITECTURE.md](ARCHITECTURE.md). Settings: [SETTINGS.md](SETTINGS.md).
 > Nothing gets deleted without asking at that phase. Every deletion is marked **[ask]**.
 
@@ -54,7 +54,7 @@ Each phase leaves a working tool behind and ends with a check that has to pass b
 | `media/clips.py` | Becomes `core/ffmpeg.py` + `clipper/export.py` |
 | `pipeline.py` | Becomes the orchestrator's post-match queue (Phase 4) **[ask]** |
 | `coach/openai_coach.py`, `anthropic_coach.py`, `client.py`, `prompts.py`, `packet.py` | **Both providers stay.** Done in Phase 1: the two coach modules are now `coach/providers/openai.py` and `anthropic.py` behind `client.py` |
-| `reference/benchmarks.py` | Moves to `coach/knowledge/` |
+| `reference/benchmarks.py` | Moves to `coach/kb/` (Phase 4.5) |
 | `report/html.py` | Replaced by `app/` (Phase 5) **[ask]** |
 | `storage.py`, `config.py`, `doctor.py` | Become `core/storage.py` (+ `api_calls`), the new config, and doctor |
 
@@ -343,24 +343,76 @@ Spike `tools/spikes/s3_minimap.py` on the v0.1 Haven recording. The crops are th
 
 ## Phase 3: hud/ + events/, offline
 
-**Carried from Phase 2 (do first):** bring the HUD tap's 1% low cost at the 144 cap (−8%) down to the no-HUD level. Measure each option with `tools/recorder_ab.py` before the readers depend on the crop layout.
+**Split (2026-12-06).** Phase 3 is too big for one session, and its first item needs your in-game A/B before the readers can depend on the crop layout. So it runs as two phases, each with its own exit:
+- **3a: HUD capture cost, layout detection, HUD readers, events, HUD accuracy.**
+- **3b: minimap** (tracker speed, windows, pausing, ally icons, the other modes, and the minimap accuracy and 40-minute timing exit).
 
-**Requirements added after the Phase 0 results:**
+**Requirements added after the Phase 0 results** (3b unless marked):
 - **Minimap tracking runs only on windows around protected moments**, not the whole match.
 - **Post-match processing for a 40-minute match finishes in under 5 minutes** (S3 took ~35 minutes at 211 ms/frame, so this needs the windowing, parallel rounds and lower tracking rate together).
 - **Post-match work pauses immediately when a new match starts** and resumes after it ends.
 - **Improve ally icon placement** beyond S3's 71% within 5 m.
 
-**Build:**
+**Held-out evaluation (decision 6c), both halves:** templates and thresholds come only from the v0.1 match and from Range sessions (the A/B runs' HUD archives are native 1440p Range footage, which is development data, not a match). The matches recorded with `record_matches.py` (`%LOCALAPPDATA%\ValCoach\testdata\`) are scored once, untouched, as the test set. **As of 2026-12-06 that folder is empty:** the held-out scoring waits for those recordings.
 
-- **Automatic layout detection** (`hud/layout_detect.py`): game area, HUD scale, timer/score/portrait/kill-feed positions, and the minimap's position, radius, mode and scale. Cached in `layout.json`, with a manual fallback only if detection fails.
-- **Readers**, all on native-resolution crops: timer/score/portraits → kill feed (slot logic, plus tint compensation) → credits and buy panel → combat report → health → abilities.
-- **Minimap tracker for every mode** (from S3):
-  - rotating + centered (yours) first
-  - then the other three modes, using recordings made with those settings (a short Range session per mode is enough)
-- Events builder (live subset + post-match batch), `valcoach replay <video>`, and an accuracy harness against `tests/answer_key/`.
-- **Held-out evaluation (decision 6c):** templates and thresholds come only from the v0.1 match. The matches recorded with `record_matches.py` are scored once, untouched, as the test set.
-- **Exit:** on the held-out matches, round boundaries within ±1 s, ≥95% recall/precision for your kills and deaths, and minimap position/facing errors reported per match, and a 40-minute match post-processed in under 5 minutes.
+## Phase 3a: HUD capture cost, layout detection, HUD readers, events
+
+**Plan, in order:**
+1. **1% lows at the 144 cap** (carried from Phase 2): −8% with the HUD tap and archive on, −0.3% without. **Target: within 2% of the no-recorder baseline.** Build candidates, measure them with `tools/recorder_ab.py`, pick the default from your numbers.
+2. **Automatic layout detection** (`hud/layout_detect.py`): game area (black bars), HUD scale, timer/score/portrait/kill-feed positions. Cached in `layout.json`, with a manual fallback only if detection fails. (The minimap's position, radius, mode and scale belong to 3b.)
+3. **Readers, all on native-resolution crops** (the tap and the HUD archive, never the video): timer/score/portraits → kill feed (slot logic, plus tint compensation, the open item from S2) → credits and buy panel → combat report → health → abilities.
+4. **Events builder** (live subset: kills, deaths, round boundaries; post-match batch: everything else), `valcoach replay <folder>`, and an accuracy harness against `tests/answer_key/` and the held-out answer keys.
+5. **Exit (3a):** the 144-cap A/B target above; on the held-out matches, round boundaries within ±1 s and ≥95% recall and precision for your kills and deaths.
+
+### 3a.1: the HUD's 1% low cost (built 2026-12-06, waiting for the in-game A/B)
+
+**Where the cost was.** In the Phase 2 default, the HUD came from a second WGC capture of the whole native screen at 4 fps. ffmpeg downloaded each 2560×1440 frame whole to system memory (3.7 Mpx), cropped the four regions on the CPU, converted each to YUV, and uploaded them again to NVENC for the archive. The Phase 2 numbers point at that download-and-convert work, not at capture itself: capture alone at 60 fps cost nothing in 1% lows at the cap (DDA −0.3%, WGC +0.6%), and taking the HUD from the main capture instead of a second one still cost 3–4%. Four HUD grabs a second at 144 FPS is 2.8% of frames, enough to set the 1% low on its own.
+
+**Built: in-capture HUD crops** (`[recorder] hud_capture = "crop"`; Phase 2's design stays as `"full"`):
+- **One WGC capture per HUD region, cropped on the GPU inside the capture** (`gfxcapture` `crop_left/top/right/bottom`). No step ever copies the whole native screen for the HUD.
+- **The archive never leaves the GPU.** Its crops go from the capture texture straight to NVENC (or AMF): no download, no CPU colour conversion, no upload.
+- **Only the live tap's two crops are downloaded** (top bar 1520×146 + kill feed 720×826 = 0.82 Mpx, against 3.7 Mpx before), then converted to BGR for the readers.
+- Other encoders (QSV, libx264) download the archive crops too, at crop size.
+- Checked on this desktop (WGC + NVENC):
+  - the in-capture crop is **pixel-exact** against a CPU crop of a full capture (maximum difference 0);
+  - tap crops match the old mode exactly, and every archive stream comes out at native size, 4 fps, no drops;
+  - decoded archive colours match the old mode (mean difference 0–0.5 levels, encoder noise);
+  - ffmpeg's own CPU went from **6.2% to 3.9% of one core** (3.3% without the archive).
+- Tests: the command shape for each encoder path, and the real synthetic recording now runs in both modes with exact crop positions and the shared clock (`test_recorder_media.py`, parametrized).
+- `tools/recorder_ab.py` now also prints the per-round 1% low change, so the result shows its own noise.
+
+**New A/B presets** (`recorder/settings.py`):
+
+| Preset | Isolates |
+|---|---|
+| `wgc-1080p30-cq28` | Phase 2's default (HUD from one full native capture), the reference |
+| `wgc-1080p30-cq28-nohud` | no HUD at all: the floor |
+| `wgc-1080p30-cq28-hudcrop` | **the candidate**: in-capture crops, archive from GPU textures |
+| `wgc-1080p30-cq28-hudcrop-taponly` | the same without the archive: what the archive still costs |
+| `wgc-1080p30-cq28-hudcrop-2fps` | the same at 2 HUD frames a second: the fallback if the rest isn't enough |
+
+**Your A/B runs** (Range, fullscreen, FPS counter not needed, stand still, press jump at each single beep). Uncapped, about 13 minutes:
+
+```
+.venv\Scripts\python tools\recorder_ab.py --label uncapped --variants wgc-1080p30-cq28,wgc-1080p30-cq28-hudcrop,wgc-1080p30-cq28-nohud,wgc-1080p30-cq28-hudcrop-taponly,wgc-1080p30-cq28-hudcrop-2fps
+```
+
+At your 144 cap, 3 rounds because the 2% target is close to the noise, about 19 minutes:
+
+```
+.venv\Scripts\python tools\recorder_ab.py --label cap144 --rounds 3 --variants wgc-1080p30-cq28,wgc-1080p30-cq28-hudcrop,wgc-1080p30-cq28-nohud,wgc-1080p30-cq28-hudcrop-taponly,wgc-1080p30-cq28-hudcrop-2fps
+```
+
+Each prints the path of one `ab_result.txt` to paste back. The default changes only after these numbers.
+
+### Phase 3b: minimap (after 3a)
+
+- **Minimap tracker for every mode** (from S3): rotating + centered (yours) first, then the other three modes from short Range recordings made with those settings.
+- **Speed:** track only the windows around protected moments, only live-round frames (skip buy phase after spawn and dead/spectating time), rounds in parallel at below-normal priority, a lower tracking rate with interpolation.
+- **Pausing:** post-match work stops as soon as a new match starts and resumes after it ends.
+- **Ally icons:** detect them by portrait template and ring centre instead of colour blobs; add enemy icons.
+- **Layout:** the minimap's position, radius, mode and scale join `layout.json`.
+- **Exit (3b):** minimap position/facing errors reported per held-out match, ally placement above 71% within 5 m, and a 40-minute match post-processed in under 5 minutes.
 
 ## Phase 4: clipper/ + live wiring
 
@@ -372,14 +424,14 @@ Spike `tools/spikes/s3_minimap.py` on the v0.1 Haven recording. The crops are th
 ## Phase 4.5: Coaching quality
 
 - **Test set:** about 15 of your real rounds, each with the actual mistake labeled by you (what went wrong and when).
-- **Knowledge base** in `data/kb/`: fundamentals, plus the maps and agents you play.
+- **Knowledge base** in `src/valcoach/coach/kb/`: fundamentals, plus the maps and agents you play. It is committed to git and ships inside the exe (package data, included by the PyInstaller spec in Phase 8), so it doesn't go under `data/` (gitignored). *(Decided 2026-12-06.)*
 - **Scoring:** for each test round, the coach is scored on three things:
   - it finds the labeled mistake;
   - it cites the right timestamp;
   - it gives an actionable fix.
 - **Iteration:** iterate on prompts using the cheap model and recorded fixtures. Use the full coaching model only for final checks, within the API budget.
 - **Feedback signal:** a "this advice was wrong" signal that feeds the scoring rules.
-- **Exit:** the coach finds the labeled mistake in at least 2 of 3 test rounds.
+- **Exit:** the coach finds the labeled mistake in **at least 10 of the 15 test rounds**. *(Decided 2026-12-06: the earlier wording "2 of 3" means two thirds of the set.)*
 
 ## Phase 5: app/ review UI
 

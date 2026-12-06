@@ -6,6 +6,9 @@ One process, one capture clock, up to three outputs:
 2. the HUD tap: native-resolution crops at 4 fps, packed into one raw BGR frame, on stdout
 3. the HUD archive: the same native crops, near-lossless, one stream per region, in 60 s MKV
    segments, for the post-match readers (minimap tracking, credits, combat report)
+
+The HUD crops come either from one native capture cropped on the CPU (`hud_capture = "full"`)
+or from one capture per region cropped inside the capture (`"crop"`); see settings.py.
 """
 
 from __future__ import annotations
@@ -40,14 +43,22 @@ def _even(n: float) -> int:
     return int(n) // 2 * 2
 
 
-def _source(s: RecorderSettings, fps: int, size: tuple[int, int] | None = None) -> str:
-    """A capture source filter. `size` asks WGC to scale inside the capture (on the GPU)."""
+def _source(s: RecorderSettings, fps: int, size: tuple[int, int] | None = None,
+            crop: Box | None = None, screen: tuple[int, int] | None = None) -> str:
+    """A capture source filter. `size` asks WGC to scale inside the capture (on the GPU); `crop`
+    (with the native `screen` size) asks it to crop inside the capture, so only that box is copied."""
     if s.backend == "dda":
+        if crop:
+            raise ValueError("in-capture HUD crops need the wgc backend")
         return f"ddagrab=output_idx={s.monitor}:framerate={fps}:draw_mouse=0"
     if s.backend == "wgc":
         src = f"gfxcapture=monitor_idx={s.monitor}:capture_cursor=0:max_framerate={fps}"
         if size:
             src += f":width={size[0]}:height={size[1]}:resize_mode=scale"
+        if crop:
+            W, H = screen
+            src += (f":crop_left={crop.x}:crop_top={crop.y}"
+                    f":crop_right={W - crop.x - crop.w}:crop_bottom={H - crop.y - crop.h}")
         return src + f",fps={fps}"  # WGC delivers frames on screen changes: make it constant-rate
     w, h = size or s.synthetic_size
     if s.synthetic_pattern == "coords":
@@ -55,6 +66,8 @@ def _source(s: RecorderSettings, fps: int, size: tuple[int, int] | None = None) 
         pat = f"nullsrc=s={w}x{h}:r={fps},format=gbrp,geq=r='mod(X,256)':g='mod(Y,256)':b='mod(N,256)'"
     else:
         pat = f"testsrc2=s={w}x{h}:r={fps}"
+    if crop:  # stands in for WGC's in-capture crop
+        pat += f",crop={crop.w}:{crop.h}:{crop.x}:{crop.y}"
     return pat + ",realtime"  # pace the pattern like a live capture
 
 
@@ -88,18 +101,19 @@ def build(ffmpeg: Path | str, s: RecorderSettings, screen: tuple[int, int], enco
     need_hud = bool(tap_boxes or arc_boxes)
 
     chains: list[str] = []
-    # WGC can scale inside the capture; the HUD then needs its own native capture.
+    in_capture = need_hud and s.hud_capture == "crop"
+    # WGC can scale inside the capture; the HUD then needs its own native capture(s).
     gpu_scaled = scaled and s.backend == "wgc"
-    if need_hud and not gpu_scaled:
+    if need_hud and not gpu_scaled and not in_capture:
         chains.append(f"{_source(s, fps)},split=2[rec0][hud0]")
     else:
         chains.append(f"{_source(s, fps, osize if gpu_scaled else None)}[rec0]")
-        if need_hud:
+        if need_hud and not in_capture:
             chains.append(f"{_source(s, s.hud_fps)}[hud0]")
 
     # Tap frame n is the source frame at exactly n / hud_fps (round=up takes the frame at the
     # slot's end; the default would hand frame n the image from up to half a slot later).
-    hud_in = f"[hud0]fps={s.hud_fps}:round=up"
+    rate = f"fps={s.hud_fps}:round=up"
 
     # Video branch.
     if s.encode:
@@ -117,22 +131,44 @@ def build(ffmpeg: Path | str, s: RecorderSettings, screen: tuple[int, int], enco
     else:
         chains.append("[rec0]null[rec]")
 
-    # HUD branch: one download at the HUD rate, then CPU crops (a crop on GPU frames is ignored).
-    if need_hud:
+    arc_enc = encoder or encoders.SOFTWARE
+    dl = "hwdownload,format=bgra," if hw else ""
+    if in_capture:
+        # One capture per region, cropped on the GPU. Archive crops stay GPU textures when the
+        # encoder takes them; only the tap's crops are downloaded.
+        arc_gpu = hw and encoders.takes_d3d11_frames(arc_enc)
+        tap_of = {b.name: i for i, b in enumerate(tap_boxes)}
+        arc_of = {b.name: k for k, b in enumerate(arc_boxes)}
+        boxes = {b.name: b for b in (*tap_boxes, *arc_boxes)}
+        for j, name in enumerate(boxes):
+            # A synthetic pattern runs at the main rate so its frame numbers match the video's.
+            src = f"{_source(s, fps if not hw else s.hud_fps, crop=boxes[name], screen=screen)},{rate}"
+            ins = []
+            if name in tap_of:
+                ins.append((f"[c{j}t]", f"{dl}format=bgr24[t{tap_of[name]}]"))
+            if name in arc_of:
+                ins.append((f"[c{j}a]", f"{'null' if arc_gpu else dl + 'format=yuv420p'}[a{arc_of[name]}]"))
+            if len(ins) == 2:
+                chains.append(f"{src},split=2{ins[0][0]}{ins[1][0]}")
+                chains += [f"{lab}{chain}" for lab, chain in ins]
+            else:
+                chains.append(f"{src},{ins[0][1]}")
+    elif need_hud:
+        # One download at the HUD rate, then CPU crops (a crop on GPU frames is ignored).
         n = len(tap_boxes) + len(arc_boxes)
-        dl = ",hwdownload,format=bgra" if hw else ""
         outs = "".join(f"[h{i}]" for i in range(n))
-        chains.append(f"{hud_in}{dl},split={n}{outs}" if n > 1 else f"{hud_in}{dl}[h0]")
+        dl_ = f",{dl[:-1]}" if hw else ""
+        chains.append(f"[hud0]{rate}{dl_},split={n}{outs}" if n > 1 else f"[hud0]{rate}{dl_}[h0]")
         for i, b in enumerate(tap_boxes):
             chains.append(f"[h{i}]crop={b.w}:{b.h}:{b.x}:{b.y},format=bgr24[t{i}]")
-        if len(tap_boxes) > 1:
-            ins = "".join(f"[t{i}]" for i in range(len(tap_boxes)))
-            chains.append(f"{ins}xstack=inputs={len(tap_boxes)}:layout={layout.xstack_layout()}:fill=black[tap]")
-        elif tap_boxes:
-            chains.append("[t0]null[tap]")
         for k, b in enumerate(arc_boxes):
             i = len(tap_boxes) + k
             chains.append(f"[h{i}]crop={b.w}:{b.h}:{b.x}:{b.y},format=yuv420p[a{k}]")
+    if len(tap_boxes) > 1:
+        ins_ = "".join(f"[t{i}]" for i in range(len(tap_boxes)))
+        chains.append(f"{ins_}xstack=inputs={len(tap_boxes)}:layout={layout.xstack_layout()}:fill=black[tap]")
+    elif tap_boxes:
+        chains.append("[t0]null[tap]")
 
     argv = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-nostats", "-y",
             *FFMPEG_GLOBAL_THREAD_ARGS, "-filter_complex", ";".join(chains)]
@@ -158,7 +194,6 @@ def build(ffmpeg: Path | str, s: RecorderSettings, screen: tuple[int, int], enco
 
     archive_list = None
     if arc_boxes:
-        arc_enc = encoder or encoders.SOFTWARE
         archive_list = archive_dir / f"hud{list_suffix}.csv"
         for k, b in enumerate(arc_boxes):
             argv += ["-map", f"[a{k}]", *encoders.archive_args(arc_enc, k, s.hud_fps),
