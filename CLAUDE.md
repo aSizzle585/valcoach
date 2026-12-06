@@ -9,6 +9,7 @@ Target design: `docs/ARCHITECTURE.md`. Phased plan and results so far: `docs/MIG
    - Detect the game by process name from a process snapshot, and never open a handle to it.
    - No global keyboard or mouse hooks and no input automation. Push-to-talk is a key in the app's own window.
    - No Riot Client API or unofficial Riot endpoints in the app.
+   - The one exception is dev-only: `tools/record_matches.py` downloads Riot match data for my own recorded matches as a test answer key (on by default there). The shipped app never does this.
 2. **Nothing is shown, spoken, or notified during a live match.** All feedback is post-match.
    - No toasts, sounds, overlays, pop-up windows or console output during a match. Log to files.
 3. **Capture/analysis runs at below-normal priority with limited threads; API calls, speech, and clip export wait until the match ends.**
@@ -42,3 +43,18 @@ Target design: `docs/ARCHITECTURE.md`. Phased plan and results so far: `docs/MIG
   - Never print whole logs or JSON files; use `grep`/`tail`.
 - Never add `Co-Authored-By`, "Generated with Claude Code", or `Claude-Session` lines to commit messages or PRs. Commits are authored by the user only.
 - Tests: `.venv\Scripts\python -m pytest -q --tb=short`
+
+## API budget (every phase)
+
+I have $5 of OpenAI credit and it has to last until release.
+
+- Live API calls are allowed without asking, within budget.
+- Keep a running spend ledger of every live call (date, phase, model, tokens, cost) in `data/api_spend.csv` (gitignored). Check it before any live call: `.venv\Scripts\python tools\api_ledger.py`. `tools/live_phase1.py` and `tools/api_ledger.py` do the check and the bookkeeping.
+- Total development spend cap: **$3.00**. The remaining $2.00 is reserved for the final release test in Phase 8. Per-phase cap: **$0.50**. If a phase would go over its cap, or the total would pass $3.00, stop and ask me.
+- Use the cheapest suitable model for development tests. Use the full coaching model only when we're judging coaching quality.
+- Record each live response once as a fixture (`tests/fixtures/live/`) and replay it in later test runs, so the same test never pays twice. Normal pytest runs use fakes or recorded fixtures and never hit the network (`tests/conftest.py` blocks sockets).
+- Use the smallest inputs that still prove the point (short text, one small downscaled image).
+
+## Study guide
+
+Update `guide/` only once, at the end of each phase, and only the sections that changed. Never use it as a design reference; `docs/ARCHITECTURE.md` and `docs/MIGRATION.md` are the source of truth.

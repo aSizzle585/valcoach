@@ -44,6 +44,27 @@ CREATE TABLE IF NOT EXISTS reports (
     output_tokens INTEGER,
     path TEXT
 );
+CREATE TABLE IF NOT EXISTS api_calls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts REAL,
+    provider TEXT,
+    model TEXT,
+    purpose TEXT,
+    match_id TEXT,
+    input_tokens INTEGER,
+    cache_read_tokens INTEGER,
+    cache_write_short_tokens INTEGER,
+    cache_write_long_tokens INTEGER,
+    output_tokens INTEGER,
+    reasoning_tokens INTEGER,
+    cost_usd REAL,
+    request_id TEXT,
+    duration_ms INTEGER,
+    stop_reason TEXT,
+    status TEXT,
+    error TEXT,
+    raw_usage TEXT
+);
 """
 
 
@@ -78,6 +99,14 @@ class Store:
             "INSERT OR REPLACE INTO reports VALUES (?,?,?,?,?,?)",
             (match_id, int(time.time()), model, input_tokens, output_tokens, str(path)),
         )
+        self.db.commit()
+
+    def save_api_call(self, row: dict) -> None:
+        cols = ("ts provider model purpose match_id input_tokens cache_read_tokens cache_write_short_tokens "
+                "cache_write_long_tokens output_tokens reasoning_tokens cost_usd request_id duration_ms "
+                "stop_reason status error").split()
+        vals = [row.get(c) for c in cols] + [json.dumps(row.get("raw_usage", {}))]
+        self.db.execute(f"INSERT INTO api_calls ({','.join(cols)},raw_usage) VALUES ({','.join('?' * len(vals))})", vals)
         self.db.commit()
 
     def latest_match_id(self) -> str | None:

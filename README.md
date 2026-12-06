@@ -35,7 +35,8 @@ ValCoach records your Valorant matches and finds your worst rounds. It saves a c
    - Add a **Game Capture** source in "Capture specific window" mode → `[VALORANT-Win64-Shipping.exe]`.
 4. **Config.** Copy `config.example.toml` to `config.toml` and put the OBS websocket password in it.
 5. **OpenAI API key.** Create one at platform.openai.com, then set it as the `OPENAI_API_KEY` user environment variable (Start → "Edit environment variables for your account"). Open a new terminal afterwards so it's picked up.
-   To use Claude instead, set `[coach] provider = "anthropic"` and `ANTHROPIC_API_KEY`.
+   To use Claude instead, set `ANTHROPIC_API_KEY`. Whichever key is set is used; if both are, `[coach] provider` picks (default `openai`).
+   Every AI call is logged with its tokens (input / cached / cache-written / output) and estimated cost, in the `api_calls` table and `data/logs/api_calls.jsonl`.
 6. **Check.** Open VALORANT and OBS, then run:
    ```
    .venv\Scripts\python -m valcoach doctor

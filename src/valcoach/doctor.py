@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import tempfile
 
 import httpx
@@ -10,7 +9,9 @@ from rich.console import Console
 from rich.table import Table
 
 from .capture.obs import OBS, OBSUnavailable
-from .coach.client import model_for
+from .coach import keys
+from .coach.client import CoachError, model_for
+from .core.logs import redact
 from .config import PROJECT_ROOT, Config
 from .media.clips import FFmpegMissing, find_ffmpeg
 from .riot.local import LocalClient, read_lockfile
@@ -61,26 +62,27 @@ def run_doctor(cfg: Config, console: Console) -> bool:
     else:
         row("OBS websocket", None, "manage_recording = false (pass --video to analyze)")
 
-    model = model_for(cfg.coach)
-    key_var = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}.get(cfg.coach.provider)
-    label = f"AI ({cfg.coach.provider})"
-    if key_var is None:
-        row(label, False, f"unknown [coach] provider {cfg.coach.provider!r}; use 'openai' or 'anthropic'")
-    elif os.environ.get(key_var):
+    label = "AI"
+    try:
+        creds = keys.resolve(cfg.coach.provider)
+    except CoachError as e:
+        row(label, None if "No API key" in str(e) else False,
+            "OPENAI_API_KEY / ANTHROPIC_API_KEY not set (needed for coaching; `analyze --no-coach` / `--dry-run` work without)"
+            if "No API key" in str(e) else str(e))
+    else:
+        model = model_for(cfg.coach, creds.provider)
         try:
-            if cfg.coach.provider == "openai":
+            if creds.provider == "openai":
                 import openai
 
-                m = openai.OpenAI().models.retrieve(model)
+                m = openai.OpenAI(api_key=creds.api_key).models.retrieve(model)
             else:
                 import anthropic
 
-                m = anthropic.Anthropic().models.retrieve(model)
-            row(label, True, f"{m.id} reachable")
+                m = anthropic.Anthropic(api_key=creds.api_key).models.retrieve(model)
+            row(f"{label} ({creds.provider})", True, f"{m.id} reachable")
         except Exception as e:
-            row(label, False, f"{model}: {type(e).__name__}: {e}")
-    else:
-        row(label, None, f"{key_var} not set (needed for coaching; `analyze --no-coach` / `--dry-run` work without)")
+            row(f"{label} ({creds.provider})", False, f"{model}: {type(e).__name__}: {redact(str(e))}")
 
     lf = read_lockfile()
     if not lf:

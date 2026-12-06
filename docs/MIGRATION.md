@@ -1,6 +1,6 @@
 # Migration plan: v0.1 → v0.2
 
-> **Status:** Phase 0 is done. Phase 1 (approved, live API spend capped at $1) starts in a new session. The in-game FPS A/B runs before Phase 2.
+> **Status:** Phases 0 and 1 are built and committed. Phase 1's live API checks are **not run yet**: the `OPENAI_API_KEY` in the environment is expired, and no Anthropic key is set (see "Phase 1" below). Phase 2 waits for your OK. The in-game FPS A/B is done (S1 results).
 > Target design: [ARCHITECTURE.md](ARCHITECTURE.md). Settings: [SETTINGS.md](SETTINGS.md).
 > Nothing gets deleted without asking at that phase. Every deletion is marked **[ask]**.
 
@@ -34,7 +34,11 @@ Each phase leaves a working tool behind and ends with a check that has to pass b
    - your Riot ID, other players' names, or PUUID/match-ID-shaped strings
 
    Raw recordings, frames and downloaded match data go in `.gitignore`. Never commit `config.toml`, `guide/`, `.claude/`, `data/` or any PDF.
-8. **Phase 1 live API tests are approved, with total spend capped at $1.** Report the actual cost.
+8. **API budget (replaces the $1 Phase 1 cap).** $5 of OpenAI credit has to last until release. Rules are in CLAUDE.md ("API budget"):
+   - live calls need no asking, within budget, and every one goes in the ledger `data/api_spend.csv` (gitignored; `tools/api_ledger.py`)
+   - development total **$3.00**, per phase **$0.50**, and **$2.00 reserved** for the Phase 8 release test; over a cap, stop and ask
+   - cheapest suitable model for tests; record each live response once as a fixture and replay it; smallest inputs
+   - normal pytest never touches the network
 
 ## Where each v0.1 module goes
 
@@ -49,7 +53,7 @@ Each phase leaves a working tool behind and ends with a check that has to pass b
 | `analysis/scoring.py` | Becomes `clipper/scoring.py` (rules re-targeted to HUD events) |
 | `media/clips.py` | Becomes `core/ffmpeg.py` + `clipper/export.py` |
 | `pipeline.py` | Becomes the orchestrator's post-match queue (Phase 4) **[ask]** |
-| `coach/openai_coach.py`, `anthropic_coach.py`, `client.py`, `prompts.py`, `packet.py` | **Both providers stay.** They become `coach/providers/*` behind one interface (Phase 1) |
+| `coach/openai_coach.py`, `anthropic_coach.py`, `client.py`, `prompts.py`, `packet.py` | **Both providers stay.** Done in Phase 1: the two coach modules are now `coach/providers/openai.py` and `anthropic.py` behind `client.py` |
 | `reference/benchmarks.py` | Moves to `coach/knowledge/` |
 | `report/html.py` | Replaced by `app/` (Phase 5) **[ask]** |
 | `storage.py`, `config.py`, `doctor.py` | Become `core/storage.py` (+ `api_calls`), the new config, and doctor |
@@ -67,7 +71,7 @@ Each phase leaves a working tool behind and ends with a check that has to pass b
   - The image, video and recording patterns plus `match.json`/`meta.json` are in `.gitignore`.
   - The check passes on everything to be committed, and a scan of all 45 file versions in git history found nothing.
 - [x] **S1 recorder spike** (`tools/spikes/s1_capture.py`) on the desktop. The A/B mode prints its duration and writes one `s1_result.txt`, with Valorant's FPS counter read by Windows' built-in OCR (tested on v0.1 frames: 11/11 read correctly).
-- [ ] **S1 in-game A/B:** you run it before Phase 2.
+- [x] **S1 in-game A/B:** run uncapped; result below. The 144-cap run is still to do (Phase 2 needs it for its target).
 - [x] **S2 HUD spike** (`tools/spikes/s2_hud.py`) against the answer key; the false death was investigated and fixed (below).
 - [x] **S3 minimap spike** (`tools/spikes/s3_minimap.py`): mode detection and post-match tracking for your rotating + centered minimap, scored against the answer key (below).
 - [x] **Test-data recorder** for your next matches (`tools/record_matches.py`, below).
@@ -86,7 +90,23 @@ The spike runs one ffmpeg process: `ddagrab` at 2560×1440 60 fps → `h264_nven
 
 **Evidence already on disk:** your v0.1 match was recorded by OBS (1080p60 NVENC), and Valorant's own counter read **144 FPS in 31 of 32 samples** (one 142). You play capped at 144, so there's headroom.
 
-**Still needed: the in-game A/B (before Phase 2).** In the Range, with Valorant's FPS counter on, run:
+**In-game A/B result (2026-12-05, Range, uncapped, 2560×1440, recorder 1440p60 `h264_nvenc`):**
+
+| Measure | Recorder off | Recorder on | Change |
+|---|---|---|---|
+| Client FPS, median | 688 | 520 | **−24%** |
+| Client FPS, 5th percentile | 399 | 324 | −19% |
+| ffmpeg CPU, median | n/a | 0.7% | |
+| NVENC encoder load | 0% | 19% | |
+| Disk writes | | 327 MB/min | |
+| FPS-counter reads unreadable | | | 18% (84 of 467) |
+
+- The median is the figure to trust. The mean is distorted (1,340 off / 788 on) by misread digits in the counter OCR.
+- A 24% loss uncapped is real but is a loss from 688 FPS: at 520 FPS there's still 3.6× headroom over a 144 cap. What it says is that capture/encode isn't free on the GPU, so Phase 2 has to find where it comes from (below).
+- Full result: `%LOCALAPPDATA%\ValCoach\spikes\s1\20261205-195132\s1_result.txt`.
+- **Not measured yet:** the same A/B at your normal 144 cap.
+
+(Original instructions for the A/B, kept for the 144-cap run.) In the Range, with Valorant's FPS counter on, run:
 
 ```
 .venv\Scripts\python tools\spikes\s1_capture.py --ab 4
@@ -114,7 +134,7 @@ One command; leave it running while you play your 2–3 matches, then press Ctrl
   - `session.json`, `recorder.log`
 - **Disk:** about 5–9 GB per hour of play (game footage compresses worse than the desktop test, which used about 2.5 GB/h). Three competitive matches ≈ 10–18 GB. You have about 64 GB free, and it stops by itself below 20 GB free, after 4 hours, or when VALORANT closes. If you relaunch, it starts a new recording in the same session.
 - **What you see:** it prints at start and at the end only; nothing while you play. It records whenever the VALORANT process is running, menus included, at below-normal priority. One ffmpeg process, GPU encoder.
-- **Match data:** after you press Ctrl+C it downloads Riot's match data for the matches you played in that window, using v0.1's dev-only code (your own matches, about 3 requests each), into `riot/` in the session folder. Those become anonymized answer keys for the held-out test set. `--no-match-data` skips this; `--fetch-only <session folder>` does it later if the Riot Client was closed. This is a dev tool, not the app: the app itself never calls Riot (R1).
+- **Match data (on by default):** after you press Ctrl+C it downloads Riot's match data for the matches you played in that window, using v0.1's dev-only code (your own matches, about 3 requests each), into `riot/` in the session folder. Those become anonymized answer keys for the held-out test set. `--no-match-data` skips this; `--fetch-only <session folder>` does it later if the Riot Client was closed. This is a dev-only answer key for your own matches, not the app: the shipped app never calls Riot (R1).
 - **Tested:** a 25 s desktop run produced the 4 named streams at native sizes and exactly 4 fps (100 frames), the 2560×1440 30 fps video, and the PNG samples.
 
 ### Results: S2, HUD reading accuracy
@@ -191,24 +211,57 @@ Spike `tools/spikes/s3_minimap.py` on the v0.1 Haven recording. The crops are th
 
 **Your settings stay as they are** (decision 1). With your rotate-on, centered-on minimap, position comes out under 1 m and facing about 4° at the median. Fixed and uncentered modes are simpler (a direct icon lookup) and will be validated on short recordings made with those settings in Phase 3.
 
-## Phase 1: Both providers behind one interface (needs your OK)
+## Phase 1: Both providers behind one interface (built; live checks pending a key)
 
-- `coach/client.py` with `report()` / `followup()`, plus `coach/providers/openai.py` and `coach/providers/anthropic.py`, built from v0.1's two coach modules. **Nothing deleted.**
-- `coach/keys.py`: `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` from the environment. If both are set, `[coach] provider` picks (default `openai`). Never written or logged.
-- **Fix the cost math for both providers.** OpenAI's `input_tokens` includes cached and written tokens; Anthropic's excludes them. Add `pricing.py` with cached-read and cache-write prices.
-- Per-call token logging to `api_calls` and `logs/api_calls.jsonl`: input / cache read / cache write (by TTL) / output / reasoning, cost, model, request id, duration, stop reason, raw usage.
-- Cache settings per provider (Anthropic breakpoints; OpenAI automatic caching, `prompt_cache_key`, TTL), and a test that a second identical request shows cache reads.
-- **Live API tests (approved; total spend capped at $1; report the actual cost):** whether strict structured output and a `get_frames` function tool work together in one request on each provider; image token counts for a masked 1280×720 keyframe on gpt-6.2-sol and claude-opus-5-5; and that a repeated request shows cache reads. Track spend from the `api_calls` log as you go, and stop before $1.
-- `core/gate.py`: coach calls refuse to run while `LIVE`.
-- **Exit:** fake-client tests for both providers check request shape, usage normalization and cost math with each provider's field semantics, that no key appears in logs, and the `LIVE` refusal. A real v0.1 post-game run on OpenAI writes an `api_calls` row with sensible cached and uncached numbers.
+**Built** (nothing in the app's behaviour changed except that coaching now goes through the new client):
+- `coach/client.py`: `CoachClient.report()` and `.followup()`, a `get_frames` tool loop (`frames_mode = "tool"`; `"inline"` stays the default and sends keyframes like v0.1), `count_input_tokens()` for the dry run.
+- `coach/providers/openai.py` and `anthropic.py`: v0.1's two coach modules moved with `git mv` and rebuilt behind one `Provider` interface. Request building is a pure function per provider, so tests check the exact request shape.
+- `coach/keys.py`: `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` from the environment; if both are set, `[coach] provider` picks. Keys are never in a repr, log, row or error message (`core/logs.py` redacts key-shaped strings).
+- `coach/pricing.py`: prices and cost math for both providers, normalizing each one's usage (OpenAI's `input_tokens` includes cache reads/writes, Anthropic's excludes them). Models without verified cache prices are billed at the plain input price, so the estimate is an upper bound. gpt-6-luna was added from OpenAI's model page ($0.10 / $0.01 cached / $0.125 write / $0.50).
+- `coach/calllog.py` + `storage.py`: every call, failed ones included, writes a row to `api_calls` and a line to `logs/api_calls.jsonl`: input / cache read / cache write (by TTL) / output / reasoning, cost, model, request id, duration, stop reason, raw usage. Refusals and truncations keep their tokens.
+- Cache settings: Anthropic gets two breakpoints (system prompt 1 h; match context 5 min, or 1 h with `cache_ttl = "long"`). OpenAI caches automatically; the client sets a stable `prompt_cache_key` and, only for `cache_ttl = "long"`, `prompt_cache_options.ttl = "12h"`.
+- `core/gate.py`: every coach call and the dry-run count call `gate.require_post_match()` and refuse while `LIVE`. The orchestrator that sets `LIVE` arrives in Phase 4; a bare process stays in `NO_GAME`.
+- **Budget tooling:** `tools/api_ledger.py` (caps), `tools/live_phase1.py` (the live checks: image tokens, strict output + tool, cache repeat, a real v0.1 post-game run; records fixtures once into `tests/fixtures/live/`, skips what's recorded), `tools/live_fixtures.py`. `tests/conftest.py` blocks sockets and clears keys in every test.
+- Tests moved from the per-provider v0.1 tests to the one interface (same failure cases): `test_coach_errors.py`, `test_coach_client.py`, `test_coach_pricing.py`, `test_live_tooling.py`. The live script itself is tested offline end to end with fake SDK clients.
+
+**Live checks: blocked, not run.** The OpenAI key in the environment (user and process, identical) returns `401 Your API key has expired`, and no `ANTHROPIC_API_KEY` is set, so no live call has succeeded and **Phase 1 spend is $0.00**. Nothing was recorded, so none of these is verified against a real API yet:
+- strict structured output + a `get_frames` tool in one request, and replaying reasoning items with `store=False` (OpenAI) or tool results with `output_config` (Anthropic)
+- image tokens for a 1280×720 frame on `gpt-6.2-sol` and `claude-opus-5-5` (free count endpoints)
+- that a repeated request reports cache reads, and whether a follow-up with a different output schema still hits the report's cache
+- whether `prompt_cache_options` is accepted on `gpt-6-luna`
+
+To run them once there's a working key: `.venv\Scripts\python tools\live_phase1.py` (OpenAI, `gpt-6-luna`; est. well under $0.05 in total). With an Anthropic key too: `... --provider anthropic` (`claude-haiku-5-5`). Anthropic has no key at all yet, so its half is fake-tested only.
+
+**Exit:**
+- [x] Fake-client tests for both providers check request shape, usage normalization and cost math with each provider's field semantics, that no key appears in logs, and the `LIVE` refusal.
+- [ ] A real v0.1 post-game run on OpenAI writes an `api_calls` row with sensible cached and uncached numbers. (Needs a valid key; it's `v01_postgame` in the live script.)
 
 ## Phase 2: recorder/
 
+**Requirements from the S1 A/B (24% median FPS loss uncapped):**
+1. **Find where the uncapped FPS loss comes from and cut it.** Try, and compare:
+   - downscaling to 1080p on the GPU before encoding
+   - a 30 fps buffer option
+   - a higher CQ
+   - Desktop Duplication vs Windows Graphics Capture
+2. **Check with PresentMon** whether capture changes Valorant's present mode (independent flip vs composed) or adds latency.
+3. **Targets:** no measurable FPS loss at a 144 cap; under 10% loss uncapped.
+4. **Cut disk writes** well below 327 MB/min.
+
+**Build:**
 - Ring (240 s), protecting segments by **move or copy, never hard link**, supervisor, encoder probe, `core/game.py`, `core/priority.py`, `core/paths.py` (`%LOCALAPPDATA%\ValCoach`).
 - Tests on `testsrc` + libx264.
-- **Exit:** a full match with on-time pruning and no FPS loss in the S1 A/B.
+- **Exit:** a full match with on-time pruning, and the S1 A/B meeting the targets above (including the 144-cap run).
 
 ## Phase 3: hud/ + events/, offline
+
+**Requirements added after the Phase 0 results:**
+- **Minimap tracking runs only on windows around protected moments**, not the whole match.
+- **Post-match processing for a 40-minute match finishes in under 5 minutes** (S3 took ~35 minutes at 211 ms/frame, so this needs the windowing, parallel rounds and lower tracking rate together).
+- **Post-match work pauses immediately when a new match starts** and resumes after it ends.
+- **Improve ally icon placement** beyond S3's 71% within 5 m.
+
+**Build:**
 
 - **Automatic layout detection** (`hud/layout_detect.py`): game area, HUD scale, timer/score/portrait/kill-feed positions, and the minimap's position, radius, mode and scale. Cached in `layout.json`, with a manual fallback only if detection fails.
 - **Readers**, all on native-resolution crops: timer/score/portraits → kill feed (slot logic, plus tint compensation) → credits and buy panel → combat report → health → abilities.
@@ -217,7 +270,7 @@ Spike `tools/spikes/s3_minimap.py` on the v0.1 Haven recording. The crops are th
   - then the other three modes, using recordings made with those settings (a short Range session per mode is enough)
 - Events builder (live subset + post-match batch), `valcoach replay <video>`, and an accuracy harness against `tests/answer_key/`.
 - **Held-out evaluation (decision 6c):** templates and thresholds come only from the v0.1 match. The matches recorded with `record_matches.py` are scored once, untouched, as the test set.
-- **Exit:** on the held-out matches, round boundaries within ±1 s, ≥95% recall/precision for your kills and deaths, and minimap position/facing errors reported per match.
+- **Exit:** on the held-out matches, round boundaries within ±1 s, ≥95% recall/precision for your kills and deaths, and minimap position/facing errors reported per match, and a 40-minute match post-processed in under 5 minutes.
 
 ## Phase 4: clipper/ + live wiring
 
@@ -263,7 +316,7 @@ Nothing below happens until you say yes at that phase.
 
 | Phase | To delete |
 |---|---|
-| 1 | nothing |
+| 1 | nothing (the two v0.1 coach modules were moved to `coach/providers/` with `git mv`, not removed) |
 | 4 | `watcher.py`, `pipeline.py`, `capture/obs.py`, `sources.py`, `riot/local.py`, `riot/remote.py`, the alignment code in `sessions.py` and `analysis/timeline.py`, their tests, `obsws-python` |
 | 5 | `report/html.py`, the `report` command |
 | 7 | leftover config keys and dead tests |

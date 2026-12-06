@@ -28,10 +28,13 @@ keep_full_recording = true    # set false once clips line up with your deaths
 extra_offset_ms = 0           # nudge if clips are consistently early (+) or late (-)
 
 [coach]
-provider = "openai"           # "openai" (OPENAI_API_KEY) or "anthropic" (ANTHROPIC_API_KEY)
+provider = "openai"           # which key to use when BOTH OPENAI_API_KEY and ANTHROPIC_API_KEY are set; otherwise whichever is set
 model = ""                    # empty = gpt-6.2-sol; try "gpt-6.2-astra" for deeper (pricier) coaching
 effort = "high"               # reasoning effort: low / medium / high / xhigh / max
 send_frames = true
+frames_mode = "inline"        # "inline": keyframes go in the first request. "tool": text first, the model fetches frames via get_frames
+max_tool_frames = 12          # frames the model may fetch per match in "tool" mode
+cache_ttl = "short"           # "short": OpenAI 30m / Anthropic 5m for the match context; "long": 12h / 1h (costs more to write)
 
 [riot]
 shard = ""                    # na / eu / ap / kr; empty = auto-detect from ShooterGame.log

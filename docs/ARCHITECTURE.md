@@ -186,7 +186,7 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 | What breaks the cache | any prefix change, including `tools` and `text.format` | any prefix change; also changes to images, `tool_choice`, effort/thinking |
 | Usage fields | `input_tokens` **includes** cached and written: `input_tokens_details.cached_tokens`, `.cache_write_tokens` (`.cache_write_tokens_details.ttl_30m_tokens/ttl_12h_tokens`); `output_tokens`, `output_tokens_details.reasoning_tokens` | `input_tokens` **excludes** cache: `cache_read_input_tokens`, `cache_creation_input_tokens` (`cache_creation.ephemeral_5m/1h_input_tokens`); `output_tokens` |
 | Image tokens | 32-px patches × multiplier (1.2 for gpt-6-astra / gpt-5.6 family) ≈ 1,100 tokens for 1280×720 at `high`. **gpt-6.2 isn't listed yet; measure it.** | measure with `count_tokens` |
-| Structured output + tools together | **unconfirmed** in the docs; test in Phase 1 | test in Phase 1 |
+| Structured output + tools together | **unconfirmed** in the docs. Built and fake-tested in Phase 1; the live check is pending a working key (MIGRATION.md, Phase 1) | same |
 
 **Prices**, USD per million tokens, standard tier. `pricing.py` holds these; recheck when updating.
 
@@ -194,6 +194,7 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 |---|---|---|---|---|
 | gpt-6.2-sol | 2.00 | 0.10 | 2.50 / 5.00 | 10.00 |
 | gpt-6.2-astra | 8.00 | 0.40 | 10.00 / 20.00 | 40.00 |
+| gpt-6-luna (dev tests) | 0.10 | 0.01 | 0.125 (one price, retention not stated) / 0.125 | 0.50 |
 | claude-opus-5-5 | 4.00 | 0.20 | 5.00 / 8.00 | 20.00 |
 | claude-sonnet-5-5 | 2.00 | 0.10 | 2.50 / 4.00 | 10.00 |
 

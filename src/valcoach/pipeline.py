@@ -13,7 +13,8 @@ from rich.console import Console
 
 from .analysis.scoring import highlights, select_bad_rounds
 from .analysis.timeline import MatchView, ScoreEvent, Segment, choose_offset, fmt_ms, to_video_time
-from .coach.client import CoachError, coach_match, estimate_cost, estimate_tokens, model_for
+from .coach.calllog import ApiCallLog
+from .coach.client import CoachClient, CoachError, estimate_cost
 from .coach.packet import FrameRef, RoundMedia, build_packet
 from .config import Config
 from .media.clips import cut_clip, extract_frame, find_ffmpeg, probe_duration
@@ -109,15 +110,16 @@ class Pipeline:
         self._store(mv, match_id, all_flags, {f.round_num for f in selected})
 
         benchmarks = load_benchmarks(cfg.benchmarks_path)
+        coach = CoachClient(cfg.coach, ApiCallLog(cfg.db_path, cfg.data_dir / "logs" / "api_calls.jsonl"))
         if dry_run:
-            n, how = estimate_tokens(packet, media, cfg.coach, benchmarks)
-            cost = estimate_cost(n, model_for(cfg.coach))
-            cost_s = f", ~${cost:.2f} with ~8k output tokens" if cost is not None else ""
+            n, how = coach.count_input_tokens(packet, media, benchmarks)
+            cost = estimate_cost(n, coach.model)
+            cost_s = f", ~${cost:.2f} with ~8k output tokens, no caching" if cost is not None else ""
             con.print(f"Dry run: {n:,} input tokens ({how}){cost_s}. Packet: {mdir / 'packet.json'}")
         elif not no_coach and selected:
-            con.print(f"Coaching with {model_for(cfg.coach)} ({cfg.coach.provider})...")
             try:
-                res = coach_match(packet, media, cfg.coach, benchmarks)
+                con.print(f"Coaching with {coach.model} ({coach.provider_name})...")
+                res = coach.report(packet, media, benchmarks, match_id=match_id)
             except CoachError as e:
                 con.print(f"[red]Coaching failed:[/] {e}")
             else:
@@ -125,9 +127,10 @@ class Pipeline:
                 store = Store(cfg.db_path)
                 store.save_report(match_id, res.model, res.input_tokens, res.output_tokens, mdir / "report.json")
                 store.close()
-                cost = estimate_cost(res.input_tokens, res.model, res.output_tokens)
-                cost_s = f" (~${cost:.2f})" if cost is not None else ""
-                con.print(f"Report done: {res.input_tokens:,} in / {res.output_tokens:,} out tokens{cost_s}")
+                u = res.usage
+                cost_s = f", ~${res.cost_usd:.3f}" if res.cost_usd is not None else ""
+                con.print(f"Report done: {res.input_tokens:,} in ({u.cache_read_tokens:,} cached) / "
+                          f"{res.output_tokens:,} out tokens{cost_s}")
 
         html = render_report(mdir)
         clips_ok = selected and all(media.get(f.round_num) and media[f.round_num].clip for f in selected)

@@ -17,7 +17,9 @@ What it does
 - Prints only at start and at the end: nothing appears while you play.
 - After you press Ctrl+C (after your last match), it downloads Riot's match data for the
   matches you played (v0.1's dev-only code, your own matches, ~3 requests each) into the
-  session folder, so they can be turned into anonymized answer keys. --no-match-data skips it.
+  session folder, so they can be turned into anonymized answer keys. This is ON BY DEFAULT: it is a
+  dev-only answer key for your own matches, and the shipped app never calls Riot.
+  --no-match-data skips it; --fetch-only <session folder> does it later.
 
 Everything goes to %LOCALAPPDATA%\\ValCoach\\testdata\\<YYYYMMDD-HHMMSS>\\ (outside the repo).
 """
@@ -140,7 +142,8 @@ def main() -> int:
     ap.add_argument("--monitor", type=int, default=0)
     ap.add_argument("--max-hours", type=float, default=4.0)
     ap.add_argument("--min-free-gb", type=float, default=20.0)
-    ap.add_argument("--no-match-data", action="store_true")
+    ap.add_argument("--no-match-data", action="store_true",
+                    help="skip the dev-only answer-key download (it is on by default)")
     ap.add_argument("--fetch-only", type=Path, help="only download match data for an existing session folder")
     ap.add_argument("--test-seconds", type=float, help="(dev) record this long without waiting for VALORANT")
     a = ap.parse_args()

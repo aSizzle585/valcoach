@@ -97,3 +97,22 @@ def cfg(tmp_path) -> Config:
     c = Config()
     c.data_dir = tmp_path / "data"
     return c
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch):
+    """Normal pytest runs never touch the network, a real key, or the live-match gate state."""
+    import socket
+
+    from valcoach.core.gate import State, gate
+
+    for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+
+    def blocked(self, *a, **k):
+        raise RuntimeError("network access is blocked in tests; use a fake or a recorded fixture")
+
+    monkeypatch.setattr(socket.socket, "connect", blocked)
+    gate.set(State.NO_GAME)
+    yield
+    gate.set(State.NO_GAME)

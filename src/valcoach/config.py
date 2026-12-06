@@ -88,6 +88,11 @@ class CoachConfig(BaseModel):
     max_tokens: int = 32000
     use_fallbacks: bool = True  # anthropic only: server-side refusal fallback
     send_frames: bool = True
+    # "inline": keyframes go in the first request (v0.1). "tool": text first, the model fetches frames via get_frames.
+    frames_mode: str = "inline"
+    max_tool_frames: int = 12  # frames the model may fetch per match in "tool" mode
+    # "short": OpenAI 30m / Anthropic 5m for the match context; "long": 12h / 1h (costs more to write).
+    cache_ttl: str = "short"
 
 
 class RiotConfig(BaseModel):
