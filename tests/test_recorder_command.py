@@ -189,6 +189,10 @@ def test_config_overrides_only_what_is_set():
     assert RecorderConfig().to_settings() == DEFAULT
     s = RecorderConfig(backend="wgc", height=1080, cq=28).to_settings()
     assert (s.backend, s.height, s.cq, s.fps, s.buffer_seconds) == ("wgc", 1080, 28, DEFAULT.fps, DEFAULT.buffer_seconds)
+    assert DEFAULT.hud_capture == "crop"
+    # Desktop Duplication has no in-capture crop: choosing it falls back to the full HUD capture.
+    d = RecorderConfig(backend="dda", height=0).to_settings()
+    assert (d.backend, d.hud_capture) == ("dda", "full")
 
 
 def test_a_failing_hud_consumer_never_stops_the_tap(caplog):

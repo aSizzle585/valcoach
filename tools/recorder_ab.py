@@ -24,7 +24,8 @@ What it does
   per frame. Nothing captures the screen during an "off" measurement window.
 - Also samples ffmpeg and this script's CPU, GPU and encoder load (NVML), and each preset's
   disk write rate.
-- Prints only at the start and the end; the beeps are the only signal while it runs.
+- Prints one short status line per block attempt (block N of M, attempt, pass/fail and why);
+  the beeps are the signal to act.
 - Writes one file to paste back: %LOCALAPPDATA%\\ValCoach\\dev\\ab\\<time>\\ab_result.txt
 
 Re-check an earlier run, dropping phases that weren't really in the Range:
@@ -80,6 +81,16 @@ HUD_MIN = 0.5
 OUT_SIGNATURE_MS = 0.08
 STEP_RATIO = 1.35           # GPU busy changing more than this inside one window = the scene changed
 BIN_S = 2.0
+# Frame-limited windows (an FPS cap: GPU busy < LIMITED_GPU_SHARE of the frame time; the Range at
+# 144 measured 0.18-0.40, uncapped 0.90-1.00) need other checks. There the GPU idles most of each
+# frame and changes clock speed by itself, so GPU busy drifts by up to 1.75x with nothing on screen
+# changing; and display latency depends on where frames land against the refresh, so it can sit
+# right on GPU busy for a whole window in the Range. Both misfired on 2026-12-06 (172116: 14 of 18
+# windows discarded while standing still). What a cap does hold steady is the frame rate: every
+# Range window at 144 kept its 2 s bins within 1.0% (8 runs, 2026-12-05/06).
+LIMITED_GPU_SHARE = 0.6
+LIMITED_FPS_SPREAD = 1.03   # max/min 2 s bin FPS in a frame-limited window
+LIMITED_GPU_RATIO = 2.5     # gross change in GPU work (a menu or loading screen), even when limited
 
 
 # -- schedule ------------------------------------------------------------------------------------
@@ -275,8 +286,8 @@ def frame_stats(fr: Frames, t0: float, t1: float) -> dict | None:
     }
 
 
-def _bins(fr: Frames, t0: float, t1: float) -> list[tuple[float, float, float | None]]:
-    """(bin start offset, median GPU busy, median display latency) per BIN_S of the window."""
+def _bins(fr: Frames, t0: float, t1: float) -> list[tuple[float, float, float | None, float]]:
+    """(bin start offset, median GPU busy, median display latency, median frame time) per BIN_S."""
     out = []
     t = t0
     while t < t1:
@@ -284,9 +295,15 @@ def _bins(fr: Frames, t0: float, t1: float) -> list[tuple[float, float, float | 
         g = [x for x in fr.gpu_busy[a:b] if x is not None]
         if b - a >= 5 and g:
             lat = [x for x in fr.until_displayed[a:b] if x is not None]
-            out.append((t - t0, statistics.median(g), statistics.median(lat) if lat else None))
+            out.append((t - t0, statistics.median(g), statistics.median(lat) if lat else None,
+                        statistics.median(fr.between[a:b])))
         t += BIN_S
     return out
+
+
+def frame_limited(bins) -> bool:
+    """An FPS cap sets the pace, not the GPU (see LIMITED_GPU_SHARE)."""
+    return statistics.median(b[1] for b in bins) < LIMITED_GPU_SHARE * statistics.median(b[3] for b in bins)
 
 
 def window_check(fr: Frames, t0: float, t1: float) -> tuple[bool, str]:
@@ -294,7 +311,15 @@ def window_check(fr: Frames, t0: float, t1: float) -> tuple[bool, str]:
     bins = _bins(fr, t0, t1)
     if not bins:
         return False, "no PresentMon frames"
-    for off, g, lat in bins:
+    if frame_limited(bins):
+        fps = [1000 / b[3] for b in bins if b[3] > 0]
+        if max(fps) / min(fps) > LIMITED_FPS_SPREAD:
+            return False, f"frame rate changed under the cap ({min(fps):.0f}->{max(fps):.0f} FPS)"
+        lo, hi = min(b[1] for b in bins), max(b[1] for b in bins)
+        if lo <= 0 or hi / lo > LIMITED_GPU_RATIO:
+            return False, f"GPU work changed {hi / lo:.1f}x under the cap ({lo:.2f}->{hi:.2f} ms)"
+        return True, ""
+    for off, g, lat, _ in bins:
         if lat is not None and abs(g - lat) < OUT_SIGNATURE_MS:
             return False, f"menu/loading signature at +{off:.0f}s"
     lo, hi = min(b[1] for b in bins), max(b[1] for b in bins)
@@ -309,7 +334,11 @@ def in_range_now(fr: Frames, seconds: float = 4.0) -> bool:
         return False
     t1 = fr.t[-1]
     bins = _bins(fr, t1 - seconds, t1)
-    return bool(bins) and all(lat is None or abs(g - lat) >= OUT_SIGNATURE_MS for _, g, lat in bins)
+    if not bins:
+        return False
+    if frame_limited(bins):  # the latency signature means nothing under a cap; the HUD screenshot decides
+        return True
+    return all(lat is None or abs(g - lat) >= OUT_SIGNATURE_MS for _, g, lat, _ in bins)
 
 
 # -- HUD presence (kick detection) ----------------------------------------------------------------
@@ -366,6 +395,13 @@ class HudDetector:
     def in_game(self, top, bottom) -> bool:
         s = self.scores(top, bottom)
         return s["top"] >= HUD_MIN and max(s["health"], s["ammo"], s["credits"]) >= HUD_MIN
+
+
+def hud_on_screen(gray) -> bool:
+    """The in-game top bar is on screen, at any HUD scale (no reference needed)."""
+    from valcoach.hud import layout_detect
+
+    return layout_detect.detect([gray]).source == "detected"
 
 
 def grab_gray(ff, screen: tuple[int, int], monitor: int = 0):
@@ -700,6 +736,17 @@ def summary_text(meta: dict, per_variant: dict, off_all: list[dict], discarded: 
     return "\n".join(L) + "\n"
 
 
+def block_status(bi: int, n: int, blk: Block, attempt: int, ok: bool, last: Phase, out_now: bool) -> str:
+    """One terminal line per block attempt."""
+    head = f"{time.strftime('%H:%M:%S')} block {bi + 1} of {n} (round {blk.round + 1}), attempt {attempt}/{MAX_ATTEMPTS}:"
+    if ok:
+        return f"{head} pass"
+    why = f"FAIL in {last.name}: {last.reason}"
+    if out_now:
+        return f"{head} {why}"
+    return f"{head} {why}; " + ("repeating" if attempt < MAX_ATTEMPTS else "giving up on this block")
+
+
 def _discarded(phases: list[Phase]) -> list[dict]:
     return [{"block": p.block, "round": p.round, "name": p.name, "reason": p.reason}
             for p in phases if not p.valid]
@@ -730,7 +777,9 @@ class Checker:
             streaming = frames is None or bool(frames.t)
             if streaming and (not require_range or frames is None or in_range_now(frames)):
                 img = grab_gray(self.ff, self.screen)
-                if img is not None:
+                # Under an FPS cap PresentMon can't tell a menu from the Range: the reference must
+                # also show the in-game top bar (hud/layout_detect, built from development frames).
+                if img is not None and (not require_range or hud_on_screen(img)):
                     self.hud.set_reference(*self.hud.crops(img))
                     return True, ""
             if require_range:
@@ -819,7 +868,7 @@ def ab(a) -> int:
               "  ONE beep    = press jump (Space) once, don't touch the mouse\n"
               "  THREE beeps = you're out of the Range (kicked/menu/pause): go back in and stand still;\n"
               "                the interrupted block is repeated automatically\n"
-              "  TWO long beeps = done. Nothing else appears while it runs.", flush=True)
+              "  TWO long beeps = done. One status line per block appears below.", flush=True)
 
     priority.lower_this_process()
     enc_avail = encoders.probe(ff.ffmpeg)
@@ -864,9 +913,13 @@ def ab(a) -> int:
                         if p.valid:
                             p.valid, p.reason = False, f"block {bid} repeated"
                 phases.extend(done)
+                print(block_status(bi, len(plan), blk, attempt, ok, done[-1], out_now), flush=True)
                 if ok:
                     seen.update(blk.names)
                     break
+                if out_now:
+                    print("  out of the Range: go back in and stand still (three beeps every 30 s until you're back)",
+                          flush=True)
                 if out_now and not checker.wait_for_range():
                     aborted = "waited too long for a return to the Range"
                     break

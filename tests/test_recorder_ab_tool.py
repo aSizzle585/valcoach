@@ -108,6 +108,47 @@ def test_window_check_flags_menus_loading_and_scene_changes(tmp_path):
     assert not ab.in_range_now(ab.Frames())
 
 
+def test_window_check_under_an_fps_cap(tmp_path):
+    # The 2026-12-06 cap144 run, standing still: GPU busy drifts 1.33 -> 1.95 ms (clock changes) and
+    # display latency sits right on GPU busy. Neither means anything under a cap; the frame rate does.
+    ft = 1000 / 144
+    drift = [(t, t + 2, ft, FLIP, g, g) for t, g in zip(range(0, 30, 2), (1.33, 1.4, 1.6, 1.8, 1.95, 1.8, 1.5, 1.38,
+                                                                        1.36, 1.4, 1.42, 1.4, 1.38, 1.4, 1.33))]
+    fr = frames(drift + [(30, 40, 1000 / 120, FLIP, 0.9, 1.4),          # the frame rate changes: not the Range
+                         (40, 50, ft, FLIP, 0.9, 0.3), (50, 60, ft, FLIP, 0.9, 1.4)], tmp_path)  # 4.7x GPU work
+    assert ab.window_check(fr, 0, 30) == (True, "")
+    ok, why = ab.window_check(fr, 22, 38)
+    assert not ok and "frame rate changed" in why
+    ok, why = ab.window_check(fr, 42, 58)
+    assert not ok and "GPU work changed" in why
+    assert ab.in_range_now(frames([(0, 10, ft, FLIP, 1.4, 1.4)], tmp_path))  # the HUD screenshot decides
+
+
+def test_calibration_needs_the_in_game_top_bar():
+    # Under a cap PresentMon can't tell a menu from the Range, so the HUD reference also needs the top bar.
+    import cv2
+
+    from valcoach.hud.layout import Layout, region_origins
+
+    top = cv2.imread(str(ROOT / "tests" / "fixtures" / "masked" / "hud_range_1440" / "top.png"), cv2.IMREAD_GRAYSCALE)
+    rng = np.random.default_rng(5)
+    scene = cv2.GaussianBlur(rng.integers(40, 200, (1440, 2560), dtype=np.uint8), (0, 0), 6)
+    assert not ab.hud_on_screen(scene)
+    x, y = region_origins(Layout.default((2560, 1440)))["top"]
+    scene[y:y + top.shape[0], x:x + top.shape[1]] = top
+    assert ab.hud_on_screen(scene)
+
+
+def test_one_status_line_per_block_attempt():
+    blk = ab.Block(0, ["off", "a", "off"])
+    ph = ab.Phase(0, "a", block="b00a2")
+    ph.reason = "frame rate changed under the cap (120->144 FPS)"
+    line = ab.block_status(1, 6, blk, 2, False, ph, False)
+    assert "block 2 of 6" in line and "attempt 2/" in line and "FAIL in a: frame rate changed" in line
+    assert line.endswith("repeating") and ab.block_status(1, 6, blk, 1, True, ph, False).endswith("pass")
+    assert "giving up" in ab.block_status(1, 6, blk, ab.MAX_ATTEMPTS, False, ph, False)
+
+
 # -- HUD kick detection --------------------------------------------------------------------------------
 SCREEN = (640, 360)
 

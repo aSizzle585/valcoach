@@ -19,7 +19,9 @@ What it does
   matches you played (v0.1's dev-only code, your own matches, ~3 requests each) into the
   session folder, so they can be turned into anonymized answer keys. This is ON BY DEFAULT: it is a
   dev-only answer key for your own matches, and the shipped app never calls Riot.
-  --no-match-data skips it; --fetch-only <session folder> does it later.
+  It prints each step, gives every request a timeout and a few retries, and says up front how
+  long it can take. --no-match-data skips it; --fetch-only <session folder> does it later;
+  --fetch-missing does it for every session that has no match data yet.
 
 Everything goes to %LOCALAPPDATA%\\ValCoach\\testdata\\<YYYYMMDD-HHMMSS>\\ (outside the repo).
 """
@@ -113,28 +115,105 @@ def folder_gb(d: Path) -> float:
     return sum(f.stat().st_size for f in d.rglob("*") if f.is_file()) / 1e9
 
 
-def fetch_match_data(d: Path, start_ms: int, end_ms: int) -> str:
-    """Dev-only: v0.1's Riot Client code downloads your own matches played in this window."""
+FETCH_TIMEOUT_S = 20.0        # one HTTP request
+FETCH_ATTEMPTS = 3            # per request
+FETCH_BACKOFF_S = (5, 15)     # waits between attempts
+RATE_LIMIT_MAX_WAIT_S = 60    # Riot's Retry-After, capped
+LIST_RETRIES = 2              # Riot can take a few minutes to list a match that just ended
+LIST_WAIT_S = 60
+
+
+def fetch_worst_case_s(n_matches: int = 3) -> int:
+    per_request = FETCH_ATTEMPTS * FETCH_TIMEOUT_S + sum(FETCH_BACKOFF_S)
+    return int(10 + (1 + LIST_RETRIES) * per_request + LIST_RETRIES * LIST_WAIT_S + n_matches * per_request)
+
+
+def _request(what: str, call, say) -> object:
+    """One Riot request with a timeout, a few retries and a line for every wait."""
+    import httpx
+
+    for attempt in range(1, FETCH_ATTEMPTS + 1):
+        say(f"  {what} (attempt {attempt}/{FETCH_ATTEMPTS}, up to {FETCH_TIMEOUT_S:.0f} s)...")
+        try:
+            return call()
+        except httpx.HTTPStatusError as e:
+            code = e.response.status_code
+            if code == 429:
+                wait = min(float(e.response.headers.get("Retry-After") or 10 * attempt), RATE_LIMIT_MAX_WAIT_S)
+                why = f"Riot says too many requests; waiting {wait:.0f} s"
+            elif code in (400, 401, 403):
+                raise RuntimeError(f"Riot refused the request (HTTP {code}): sign in to the Riot Client and retry") from e
+            else:
+                wait, why = FETCH_BACKOFF_S[min(attempt, len(FETCH_BACKOFF_S)) - 1], f"HTTP {code}"
+        except httpx.TimeoutException:
+            wait, why = FETCH_BACKOFF_S[min(attempt, len(FETCH_BACKOFF_S)) - 1], f"no answer in {FETCH_TIMEOUT_S:.0f} s"
+        except httpx.TransportError as e:
+            wait, why = FETCH_BACKOFF_S[min(attempt, len(FETCH_BACKOFF_S)) - 1], f"connection failed ({type(e).__name__})"
+        if attempt == FETCH_ATTEMPTS:
+            raise RuntimeError(f"{what}: gave up after {FETCH_ATTEMPTS} attempts ({why})")
+        say(f"    {why}; retrying in {wait:.0f} s")
+        time.sleep(wait)
+    raise RuntimeError("unreachable")
+
+
+def fetch_match_data(d: Path, start_ms: int, end_ms: int, say=print) -> str:
+    """Dev-only: v0.1's Riot Client code downloads your own matches played in this window.
+
+    Prints every step; each request has a timeout and a few retries, so it always finishes."""
+    say(f"Downloading Riot's match data for this session (dev-only answer key). Usually 10-30 s; "
+        f"at most about {fetch_worst_case_s() / 60:.0f} minutes if Riot is slow, then it gives up.\n"
+        "  Connecting to the Riot Client on this PC...")
     try:
         from valcoach.config import load_config
         from valcoach.sources import RiotClientSource
 
         src = RiotClientSource(load_config())
-    except Exception as e:  # Riot Client closed, v0.1 code removed, ...
-        return f"match data not downloaded ({type(e).__name__}: {e}); rerun with --fetch-only \"{d}\" while the Riot Client is open"
+    except Exception as e:  # Riot Client closed, signed out, v0.1 code removed, ...
+        return (f"Match data not downloaded ({type(e).__name__}: {e}). Open the Riot Client, then run:\n"
+                f"  .venv\\Scripts\\python tools\\record_matches.py --fetch-only \"{d}\"")
+    import httpx
+
+    src.remote._http.timeout = httpx.Timeout(FETCH_TIMEOUT_S)
+    say(f"  Connected (region {src.remote._http.base_url.host.split('.')[1]}).")
     got = []
     try:
-        for h in src.recent_matches(10):
-            st = h.get("GameStartTime", 0)
-            if start_ms - 10 * 60_000 <= st <= end_ms:
-                mdir = d / "riot" / h["MatchID"][:8]
-                mdir.mkdir(parents=True, exist_ok=True)
-                (mdir / "match.json").write_text(json.dumps(src.match_details(h["MatchID"])), encoding="utf-8")
-                (mdir / "meta.json").write_text(json.dumps({"puuid": src.my_puuid()}), encoding="utf-8")
+        for tries in range(LIST_RETRIES + 1):
+            hist = _request("Listing your recent matches",
+                            lambda: src.remote._get(f"/match-history/v1/history/{src.my_puuid()}",
+                                                    {"startIndex": 0, "endIndex": 10}, retries=0).get("History", []),
+                            say)
+            mine = [h for h in hist if start_ms - 10 * 60_000 <= h.get("GameStartTime", 0) <= end_ms]
+            if mine or tries == LIST_RETRIES:
+                break
+            say(f"    none in this session's time window yet (Riot can take a few minutes to list a finished "
+                f"match); checking again in {LIST_WAIT_S} s")
+            time.sleep(LIST_WAIT_S)
+        say(f"  {len(mine)} match(es) in this session's time window.")
+        for k, h in enumerate(mine, 1):
+            mid = h["MatchID"]
+            mdir = d / "riot" / mid[:8]
+            if (mdir / "match.json").exists():
+                say(f"  Match {k} of {len(mine)} ({mid[:8]}): already downloaded")
                 got.append(h.get("QueueID", "?"))
+                continue
+            data = _request(f"Match {k} of {len(mine)} ({mid[:8]}): downloading",
+                            lambda: src.remote._get(f"/match-details/v1/matches/{mid}", retries=0), say)
+            mdir.mkdir(parents=True, exist_ok=True)
+            (mdir / "match.json").write_text(json.dumps(data), encoding="utf-8")
+            (mdir / "meta.json").write_text(json.dumps({"puuid": src.my_puuid()}), encoding="utf-8")
+            got.append(h.get("QueueID", "?"))
+    except RuntimeError as e:
+        return f"Match data incomplete: {e}. Rerun later with --fetch-only \"{d}\""
+    except KeyboardInterrupt:
+        return f"Match data download stopped. Rerun later with --fetch-only \"{d}\" (or --fetch-missing)"
     finally:
         src.close()
-    return f"downloaded match data for {len(got)} match(es): {', '.join(got) or 'none in this window'}"
+    return f"Downloaded match data for {len(got)} match(es): {', '.join(got) or 'none in this window'}"
+
+
+def sessions_missing_match_data(root: Path = OUT) -> list[Path]:
+    return sorted(p for p in root.glob("*") if (p / "session.json").exists()
+                  and not any((p / "riot").glob("*/match.json"))) if root.exists() else []
 
 
 def main() -> int:
@@ -145,12 +224,20 @@ def main() -> int:
     ap.add_argument("--no-match-data", action="store_true",
                     help="skip the dev-only answer-key download (it is on by default)")
     ap.add_argument("--fetch-only", type=Path, help="only download match data for an existing session folder")
+    ap.add_argument("--fetch-missing", action="store_true",
+                    help="only download match data for every session in testdata that has none yet")
     ap.add_argument("--test-seconds", type=float, help="(dev) record this long without waiting for VALORANT")
     a = ap.parse_args()
 
-    if a.fetch_only:
-        s = json.loads((a.fetch_only / "session.json").read_text())
-        print(fetch_match_data(a.fetch_only, s["started_epoch_ms"], s.get("ended_epoch_ms") or int(time.time() * 1000)))
+    if a.fetch_only or a.fetch_missing:
+        folders = [a.fetch_only] if a.fetch_only else sessions_missing_match_data()
+        if not folders:
+            print(f"Every session in {OUT} already has its match data.")
+        for f in folders:
+            s = json.loads((f / "session.json").read_text())
+            print(f"== {f.name}", flush=True)
+            print(fetch_match_data(f, s["started_epoch_ms"], s.get("ended_epoch_ms") or int(time.time() * 1000),
+                                   say=lambda m: print(m, flush=True)))
         return 0
 
     ff, _ = find_ffmpeg()
@@ -211,8 +298,10 @@ def main() -> int:
     stop()
     session["ended_epoch_ms"] = int(time.time() * 1000)
     (d / "session.json").write_text(json.dumps(session, indent=1))
-    msg = "" if a.no_match_data or a.test_seconds else fetch_match_data(d, session["started_epoch_ms"], session["ended_epoch_ms"])
-    print(f"Stopped ({reason}). Used {folder_gb(d):.1f} GB in {d}\n{msg}".rstrip())
+    print(f"Stopped ({reason}). Used {folder_gb(d):.1f} GB in {d}", flush=True)
+    if not (a.no_match_data or a.test_seconds):
+        print(fetch_match_data(d, session["started_epoch_ms"], session["ended_epoch_ms"],
+                               say=lambda m: print(m, flush=True)))
     return 0
 
 

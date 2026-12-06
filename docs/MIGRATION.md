@@ -1,6 +1,6 @@
 # Migration plan: v0.1 → v0.2
 
-> **Status:** Phases 0 and 1 are done. Phase 1's OpenAI live checks ran (results below); the Anthropic live checks are **pending a key**. **Phase 2 is done.** The default recorder is WGC capture shrunk to 1080p inside the capture, at 30 fps, CQ 28. Uncapped it costs −4.3% median FPS; at the 144 cap there's no median loss. It writes 42 MB/min. Two items carry forward: 1% lows at the cap drop 8% while the HUD tap is on, and the full-match check hasn't been run yet. **Phase 3 is split into 3a (HUD capture cost, layout detection, readers, events, HUD accuracy) and 3b (minimap).** 3a is built and scores perfectly on the v0.1 development match. Two things remain before its exit: the in-capture HUD crop missed the 1% low target at the 144 cap (−3.2%), so one more short A/B is needed (3a.1); and the held-out matches haven't been recorded yet (3a.5).
+> **Status:** Phases 0 and 1 are done. Phase 1's OpenAI live checks ran (results below); the Anthropic live checks are **pending a key**. **Phase 2 is done.** The default recorder is WGC capture shrunk to 1080p inside the capture, at 30 fps, CQ 28. Uncapped it costs −4.3% median FPS; at the 144 cap there's no median loss. It writes 42 MB/min. Two items carry forward: 1% lows at the cap drop 8% while the HUD tap is on, and the full-match check hasn't been run yet. **Phase 3 is split into 3a (HUD capture cost, layout detection, readers, events, HUD accuracy) and 3b (minimap).** 3a is built. The in-capture HUD crop is the recorder default (−3.2% 1% lows at the 144 cap; target relaxed to 4%, 3a.1). **The 3a exit is not met on the held-out matches** (3a.5): round starts are all within 0.21 s, but kills were 6/8 and deaths 10/11 found (no false events), and 2 of 13 round ends were off. Waiting for your decision on how to proceed.
 > Target design: [ARCHITECTURE.md](ARCHITECTURE.md). Settings: [SETTINGS.md](SETTINGS.md).
 > Nothing gets deleted without asking at that phase. Every deletion is marked **[ask]**.
 
@@ -353,18 +353,18 @@ Spike `tools/spikes/s3_minimap.py` on the v0.1 Haven recording. The crops are th
 - **Post-match work pauses immediately when a new match starts** and resumes after it ends.
 - **Improve ally icon placement** beyond S3's 71% within 5 m.
 
-**Held-out evaluation (decision 6c), both halves:** templates and thresholds come only from the v0.1 match and from Range sessions (the A/B runs' HUD archives are native 1440p Range footage, which is development data, not a match). The matches recorded with `record_matches.py` (`%LOCALAPPDATA%\ValCoach\testdata\`) are scored once, untouched, as the test set. **As of 2026-12-06 that folder is empty:** the held-out scoring waits for those recordings.
+**Held-out evaluation (decision 6c), both halves:** templates and thresholds come only from the v0.1 match and from Range sessions (the A/B runs' HUD archives are native 1440p Range footage, which is development data, not a match). The matches recorded with `record_matches.py` (`%LOCALAPPDATA%\ValCoach\testdata\`) are scored once, untouched, as the test set. The first held-out session (2 Swiftplay matches) was recorded and scored on 2026-12-06 (3a.5).
 
 ## Phase 3a: HUD capture cost, layout detection, HUD readers, events
 
 **Plan, in order:**
-1. **1% lows at the 144 cap** (carried from Phase 2): −8% with the HUD tap and archive on, −0.3% without. **Target: within 2% of the no-recorder baseline.** Build candidates, measure them with `tools/recorder_ab.py`, pick the default from your numbers.
+1. **1% lows at the 144 cap** (carried from Phase 2): −8% with the HUD tap and archive on, −0.3% without. **Target: within 2% of the no-recorder baseline** (relaxed to 4% on 2026-12-06, see 3a.1). Build candidates, measure them with `tools/recorder_ab.py`, pick the default from your numbers.
 2. **Automatic layout detection** (`hud/layout_detect.py`): game area (black bars), HUD scale, timer/score/portrait/kill-feed positions. Cached in `layout.json`, with a manual fallback only if detection fails. (The minimap's position, radius, mode and scale belong to 3b.)
 3. **Readers, all on native-resolution crops** (the tap and the HUD archive, never the video): timer/score/portraits → kill feed (slot logic, plus tint compensation, the open item from S2) → credits and buy panel → combat report → health → abilities.
 4. **Events builder** (live subset: kills, deaths, round boundaries; post-match batch: everything else), `valcoach replay <folder>`, and an accuracy harness against `tests/answer_key/` and the held-out answer keys.
-5. **Exit (3a):** the 144-cap A/B target above; on the held-out matches, round boundaries within ±1 s and ≥95% recall and precision for your kills and deaths.
+5. **Exit (3a):** the 144-cap A/B target above (4%); on the held-out matches, round boundaries within ±1 s and ≥95% recall and precision for your kills and deaths.
 
-### 3a.1: the HUD's 1% low cost (built 2026-12-06; first A/B missed the target, one more run needed)
+### 3a.1: the HUD's 1% low cost (done 2026-12-06: in-capture crops are the default, target relaxed to 4%)
 
 **Where the cost was.** In the Phase 2 default, the HUD came from a second WGC capture of the whole native screen at 4 fps. ffmpeg downloaded each 2560×1440 frame whole to system memory (3.7 Mpx), cropped the four regions on the CPU, converted each to YUV, and uploaded them again to NVENC for the archive. The Phase 2 numbers point at that download-and-convert work, not at capture itself: capture alone at 60 fps cost nothing in 1% lows at the cap (DDA −0.3%, WGC +0.6%), and taking the HUD from the main capture instead of a second one still cost 3–4%. Four HUD grabs a second at 144 FPS is 2.8% of frames, enough to set the 1% low on its own.
 
@@ -412,19 +412,30 @@ Each prints the path of one `ab_result.txt` to paste back. The default changes o
 | `wgc-1080p30-cq28-hudcrop` | +0.1% | **−3.2%** | −3.9, −2.8, −3.0 | 0.3% |
 | `wgc-1080p30-cq28-nohud` | 0.0% | +0.3% | +0.3, +0.2, +0.4 | 0.1% |
 
-- **The in-capture crop misses the 2% target**, though it clearly beats Phase 2's −8%. All three rounds agree, so it isn't noise.
-- The default stays `wgc-1080p30-cq28` until a preset meets the target. If a crop preset becomes the default, `dda` must keep `hud_capture = "full"` (DDA has no in-capture crop).
-- The cost is a broad lift of the slow-frame tail, not rare spikes. So it scales with how many frames a HUD grab touches (4 a second = 2.8% of frames at 144 FPS, above the 1% the 1% low looks at), not with how much each grab copies.
+- The in-capture crop missed the original 2% target, though it clearly beats Phase 2's −8%. All three rounds agree, so it isn't noise.
 
-**Next run (the shortest one that decides it, about 7 minutes):**
+**Follow-up run (2026-12-06 17:21, taponly and 2fps, stopped with Ctrl+C).** The tool kept repeating blocks (block 1 took 4 attempts) while you stood still, so you stopped it. Reanalyzed with the fixed checks below (`ab_result_clean.txt`; lower quality: measurements from repeated blocks, some with one off phase):
 
-```
-.venv\Scripts\python tools\recorder_ab.py --label cap144 --rounds 3 --variants wgc-1080p30-cq28-hudcrop-taponly,wgc-1080p30-cq28-hudcrop-2fps
-```
+| Preset | 1% low vs off | Per measurement |
+|---|---|---|
+| `wgc-1080p30-cq28-hudcrop-taponly` | −4.0% | −2.3, −6.8, −2.9 |
+| `wgc-1080p30-cq28-hudcrop-2fps` | −3.8% | −3.2, −4.3 |
 
-- `hudcrop-taponly` tells whether the archive's GPU encode is what's left. If it meets the target, the fix is the archive (for example, encode it from the tap's crops instead of separate captures).
-- `hudcrop-2fps` halves the HUD grabs (1.4% of frames). If it meets the target, it becomes the default. **Checked on v0.1 at 2 fps:** round starts, ends, winners, your kills and deaths are all still 7/7 with no false events (max error 0.51 s). Two things get worse: one plant is 1.1 s late (just outside the 1 s tolerance), and credits are read in only 3 rounds instead of 6 (fewer frames of the short buy window). The bottom bar could stay at 4 fps (it's post-match only) if its capture isn't what costs.
-- If neither does, the remaining options are fewer HUD regions in the capture (the minimap and bottom bar are post-match only and could come from the main 1080p video plus a short native capture at death and round end), or accepting the 3% cost.
+Neither beats `hudcrop`. So the remaining cost is neither the archive nor the HUD grab rate (my earlier guess that it scaled with grabs per second was wrong). The likely cause is the extra WGC capture sessions themselves (tap-only still runs two). Not pursued further.
+
+**Decision (2026-12-06, yours): `wgc-1080p30-cq28-hudcrop` is the default, and the 144-cap target is relaxed to 4%.**
+- −3.2% at the cap is about 0.25 ms more on the worst 1% of frames (the off 1% low is ~131 FPS, 7.63 ms per frame; −3.2% gives 7.89 ms). The 4% limit allows about 0.32 ms.
+- `hudcrop-2fps` loses accuracy: on v0.1 at 2 fps one plant lands 1.1 s late (outside the 1 s tolerance) and credits are read in only 3 rounds instead of 6. Rounds, winners, kills and deaths stay 7/7.
+- `hudcrop-taponly` drops the HUD archive, which the post-match readers need (credits, combat report, health, abilities, and the 3b minimap).
+- `recorder/settings.py` `DEFAULT` is now `wgc-1080p30-cq28-hudcrop`. A config that picks `backend = "dda"` falls back to `hud_capture = "full"` (Desktop Duplication has no in-capture crop).
+
+**Why the A/B tool kept repeating blocks** (`tools/recorder_ab.py`, fixed). The screenshot HUD check and the archive check never failed. Two PresentMon checks did, and both are invalid under an FPS cap:
+- **"Scene changed"** (GPU busy varying more than 1.35× inside a window): at 144 FPS the GPU works ~1.4 ms of each 6.9 ms frame and changes clock speed by itself. GPU busy drifted smoothly from 1.33 to 1.95 ms and back over 10–20 s, with display latency moving in step, while nothing on screen changed.
+- **"Menu/loading signature"** (display latency within 0.08 ms of GPU busy): under the cap, display latency depends on where frames land against the refresh. It settled at 0.9, 1.4, 1.9 or 2.7 ms from window to window, and in one window it sat on GPU busy for all 30 s in the Range.
+- These are also why you heard no three-beep signal: the screenshot said you were in the Range, so the tool silently repeated the block.
+- **Fix:** a window is frame-limited when GPU busy is under 60% of the frame time (every Range window at 144 measured 0.18–0.40; uncapped 0.90–1.00). In frame-limited windows the tool checks what a cap does hold steady, the frame rate: 2 s bins within 3% (the Range at 144 stayed within 1.0% in every window of all 8 runs), plus a gross 2.5× change in GPU work. Uncapped windows keep the old checks, and the verdicts that set earlier results are unchanged (the uncapped and cap144 runs behind Phase 2 and 3a.1 pass under both). On the stopped run, all 18 windows now pass; the menu-only dry runs still fail.
+- Calibration under a cap can't use PresentMon to tell a menu from the Range, so the HUD reference now also needs the in-game top bar (`hud/layout_detect`).
+- **One status line per block attempt** in the terminal, e.g. `17:24:05 block 2 of 6 (round 1), attempt 2/4: FAIL in off: frame rate changed under the cap (120->144 FPS); repeating`, plus a line when it waits for you to return to the Range.
 
 ### 3a.2: layout detection (built 2026-12-06)
 
@@ -477,18 +488,32 @@ Each prints the path of one `ab_result.txt` to paste back. The default changes o
 
 **Tests:** layout and detection, every reader on committed masked crops (1080p v0.1 and native 1440p Range), the kill-feed tint cases, the round machine and builder on synthetic reads, frame sources and `replay` on small synthetic recordings, and the harness's matching and alignment.
 
-### 3a.5: what's left for the 3a exit
+### 3a.5: held-out scoring and the 3a exit (2026-12-06: not met)
 
-1. **The 1% low target:** the A/B above.
-2. **Held-out scoring.** `%LOCALAPPDATA%\ValCoach\testdata\` is empty. Record 2 or more competitive or unrated matches (Swiftplay is fine for a first look) with:
-   ```
-   .venv\Scripts\python tools\record_matches.py
-   ```
-   leaving the Riot Client open at the end so it downloads the match data. Then:
-   ```
-   .venv\Scripts\python tools\hud_accuracy.py heldout
-   ```
-   That run scores the matches once, untouched. The exit is round boundaries within ±1 s and ≥95% recall and precision for your kills and deaths.
+**Held-out session** `testdata61206-173224`: one 24-minute recording holding 2 Swiftplay matches (13 rounds), native 1440p HUD archive. The match data was downloaded afterwards with `record_matches.py --fetch-missing` (the download at the end of recording had hung; see below). Scored once with `tools/hud_accuracy.py heldout`: 5866 frames in 48 s, each match on its own time window.
+
+| | Match 1 (7 rounds) | Match 2 (6 rounds) | Exit |
+|---|---|---|---|
+| Round starts | 7/7, max 0.21 s | 6/6, max 0.11 s | ±1 s: **met** |
+| Round ends | 5/7 (one 38 s early, one 2.1 s early) | 6/6, max 0.67 s | ±1 s: **not met** |
+| Your kills | 5/6, 0 false | 1/2, 0 false | ≥95%: **6/8 = 75%, not met** |
+| Your deaths | 5/6, 0 false | 5/5, 0 false | ≥95%: **10/11 = 91%, not met** |
+| Plants | 2/3 | 3/3 | — |
+| Round won/lost | 5/5 | 6/6 | — |
+| Combat report dealt / taken | 4/4, 3/4 | 4/4, 4/4 | — |
+| Credits after buy | 5/5 | 5/5 | — |
+| Single frames: clock ±1 s, score, alive | 74%, 90%, 99% | 73%, 86%, 100% | — |
+
+Precision was 100% for kills and deaths (no false events); every miss is a missed event. **What the readers saw at each miss** (diagnosis only; nothing is tuned to these frames):
+1. **Two entries read as yours on both sides** (your kill at 613.4 s, your death at 907.3 s): the portrait on the other side was taken for your yellow one, and "yellow on both sides" means a Clove revive, so neither was counted. The alive counts show which it was (enemies dropped at the kill, allies at the death).
+2. **One kill entry without your portrait recognised** (1229.3 s): the entry appears, but neither side reads as yours.
+3. **A one-frame score misread ended a round 38 s early** (`1-0` for one frame at 779 s, `0-0` again on the next); the real end at 816 s then looked like no score change. The end needs the score change to hold for more than one read.
+4. **A post-plant elimination ended 2.1 s early:** the HUD score flips at 1321.5 s, 1.2 s before Riot's recorded end, and the clock is hidden after the plant, so the midpoint falls earlier still.
+5. **One missed plant** (1190.4 s): the spike icon was never detected, and the clock box read "6" instead.
+
+**The test-set problem.** These matches were scored once, untouched, as decision 6c requires. Any fix aimed at the five misses above is shaped by them, so a re-score on the same matches would no longer be a clean test. A clean re-check needs new held-out matches. 3a stays open until you decide how to proceed.
+
+**`record_matches.py` match-data download (fixed).** It now prints every step (connecting, listing your matches, each download), gives each request a 20 s timeout and 3 attempts with 5 s and 15 s waits (Riot's rate-limit wait capped at 60 s), checks again if Riot hasn't listed a just-finished match yet, and says up front how long it can take (usually 10–30 s, at most about 10 minutes). Ctrl+C during the download says how to resume. `--fetch-missing` downloads for every session that has none yet. The v0.1 client it replaces could wait silently: on a 429 it slept up to 120 s, up to 3 times, without a word. The hang couldn't be reproduced: the rerun took seconds.
 
 ### Phase 3b: minimap (after 3a)
 

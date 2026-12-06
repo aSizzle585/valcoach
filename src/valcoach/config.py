@@ -109,7 +109,10 @@ class RecorderConfig(BaseModel):
     def to_settings(self):
         from .recorder.settings import DEFAULT
 
-        return DEFAULT.with_(**{k: v for k, v in self.model_dump().items() if v is not None})
+        kw = {k: v for k, v in self.model_dump().items() if v is not None}
+        if kw.get("backend") == "dda":
+            kw["hud_capture"] = "full"  # Desktop Duplication can't crop inside the capture
+        return DEFAULT.with_(**kw)
 
 
 class RiotConfig(BaseModel):

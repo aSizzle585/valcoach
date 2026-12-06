@@ -104,4 +104,6 @@ PRESETS: dict[str, RecorderSettings] = {
 # capture, 30 fps, CQ 28. Uncapped -4.3% median FPS (DDA at 1440p60: -15.5%), median unchanged at a 144 cap,
 # present mode unchanged, 12.5 MB/min video + 30 MB/min HUD archive. 60 fps measured the same but writes
 # twice the video.
-DEFAULT = PRESETS["wgc-1080p30-cq28"]
+# Phase 3a (MIGRATION.md 3a.1, 2026-12-06): the HUD comes from in-capture crops. At the 144 cap 1% lows
+# -3.2% (Phase 2's full capture: -8%), within the 4% target; 2 fps and tap-only measured no better.
+DEFAULT = PRESETS["wgc-1080p30-cq28-hudcrop"]
