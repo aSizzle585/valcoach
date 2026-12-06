@@ -33,7 +33,8 @@ Re-check an earlier run, dropping phases that weren't really in the Range:
 Full-match check (the Phase 2 exit item: on-time pruning over a real match):
     .venv\\Scripts\\python tools\\recorder_ab.py --match
 
-Desktop plumbing check (no game, no PresentMon, no beeps):
+End-to-end check outside the Range (VALORANT in the menus, or closed): PresentMon streaming,
+calibration, recorder and every kick check run, but checks only report and there are no beeps:
     .venv\\Scripts\\python tools\\recorder_ab.py --dry-run
 """
 
@@ -192,35 +193,56 @@ def load_presentmon(csv_path: Path, freq: int | None = None) -> Frames:
     return fr
 
 
-class PmTail:
-    """Reads the rows PresentMon appends to its CSV (it flushes about once a second)."""
+class PmStream:
+    """PresentMon's CSV rows, read from its stdout as they arrive (about once a second).
 
-    def __init__(self, path: Path, freq: int | None = None):
-        self.path, self.freq = path, freq or qpc_frequency()
+    PresentMon keeps its --output_file open without read sharing, so the file can't be tailed
+    while it runs. A reader thread saves every line to `raw_path` (for --reanalyze) and queues it;
+    poll() parses the queued rows on the caller's thread, so `frames` only changes there."""
+
+    def __init__(self, freq: int | None = None):
+        self.freq = freq or qpc_frequency()
         self.frames = Frames()
-        self.pos, self.partial, self.header = 0, "", None
+        self.header: list[str] | None = None
+        self.lines_seen = 0
+        self._pending: list[str] = []
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def feed(self, line: str) -> None:
+        with self._lock:
+            self._pending.append(line)
+            self.lines_seen += 1
 
     def poll(self) -> int:
-        try:
-            with self.path.open("rb") as f:
-                f.seek(self.pos)
-                data = f.read()
-                self.pos = f.tell()
-        except FileNotFoundError:
-            return 0
-        text = self.partial + data.decode("utf-8", errors="replace")
-        lines = text.split("\n")
-        self.partial = lines.pop()
+        with self._lock:
+            lines, self._pending = self._pending, []
         n = 0
-        for row in csv.reader(line.rstrip("\r") for line in lines):
+        for row in csv.reader(line.rstrip("\r\n") for line in lines):
             if not row:
                 continue
             if self.header is None:
-                self.header = [c.lstrip("﻿") for c in row]
+                self.header = [c.lstrip("\ufeff") for c in row]
                 continue
             self.frames.add(dict(zip(self.header, row)), self.freq)
             n += 1
         return n
+
+    def attach(self, stdout, raw_path: Path) -> None:
+        def pump():
+            with raw_path.open("w", encoding="utf-8", newline="") as raw:
+                for b in stdout:
+                    line = b.decode("utf-8", errors="replace")
+                    raw.write(line.replace("\r\n", "\n"))
+                    self.feed(line)
+                raw.flush()
+
+        self._thread = threading.Thread(target=pump, daemon=True)
+        self._thread.start()
+
+    def wait_closed(self, timeout: float = 10.0) -> None:
+        if self._thread is not None:
+            self._thread.join(timeout)
 
 
 def _pct(sorted_vals: list[float], q: float) -> float:
@@ -481,6 +503,7 @@ class Phase:
     valid: bool = True
     reason: str = ""
     rec_dir: str = ""
+    check: str = ""           # dry run: what the kick checks found
 
 
 def run_phase(ph: Phase, phase_s: float, settle_s: float, run_dir: Path, ff, enc_avail, screen,
@@ -498,15 +521,17 @@ def run_phase(ph: Phase, phase_s: float, settle_s: float, run_dir: Path, ff, enc
     rec = Recorder(s, root=d, log_dir=run_dir / "logs", ffmpeg=ff, encoders_available=enc_avail, screen=screen,
                    on_hud=lambda frame: None)
     rec.start()
-    sampler.ffmpeg_pid = rec._run.proc.pid if rec._run else None
-    time.sleep(max(0.0, phase_s - 6.0))
-    if keep_sample and s.encode:  # keep ~6 s of video per preset to compare quality afterwards
-        now = rec.now()
-        rec.protect(now - 1.0, now + 5.0, run_dir / "samples" / ph.name, mode="copy")
-    time.sleep(min(6.0, phase_s))
-    ph.end = time.perf_counter()
-    sampler.ffmpeg_pid = None
-    rec.stop()
+    try:
+        sampler.ffmpeg_pid = rec._run.proc.pid if rec._run else None
+        time.sleep(max(0.0, phase_s - 6.0))
+        if keep_sample and s.encode:  # keep ~6 s of video per preset to compare quality afterwards
+            now = rec.now()
+            rec.protect(now - 1.0, now + 5.0, run_dir / "samples" / ph.name, mode="copy")
+        time.sleep(min(6.0, phase_s))
+        ph.end = time.perf_counter()
+    finally:  # an interrupted phase still stops its ffmpeg
+        sampler.ffmpeg_pid = None
+        rec.stop()
     st = rec.status()
     secs = max(1e-6, ph.end - ph.start)
     ph.recorder = {
@@ -537,12 +562,26 @@ def archive_check(ff, ph: Phase, run_dir: Path, hud: HudDetector, settle_s: floa
     return True, ""
 
 
-def start_presentmon(pm: Path, out_csv: Path, seconds: float, log: Path) -> subprocess.Popen:
+def start_presentmon(pm: Path, seconds: float, log: Path, target: str | None = game.GAME_EXE) -> subprocess.Popen:
+    """PresentMon writing its CSV to stdout (read it with PmStream.attach). target None = every process."""
     return subprocess.Popen(
-        [str(pm), "--process_name", game.GAME_EXE, "--output_file", str(out_csv), "--qpc_time",
+        [str(pm), *(["--process_name", target] if target else []), "--output_stdout", "--qpc_time",
          "--no_console_stats", "--session_name", PM_SESSION, "--stop_existing_session",
          "--timed", str(int(seconds)), "--terminate_after_timed"],
-        stdout=log.open("w"), stderr=subprocess.STDOUT, creationflags=priority.NO_WINDOW)
+        stdout=subprocess.PIPE, stderr=log.open("w"), creationflags=priority.NO_WINDOW)
+
+
+def stop_presentmon(pm: Path, proc: subprocess.Popen | None, stream: PmStream | None) -> None:
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    subprocess.run([str(pm), "--terminate_existing_session", "--session_name", PM_SESSION],
+                   capture_output=True, creationflags=priority.NO_WINDOW)
+    if stream is not None:
+        stream.wait_closed()
 
 
 # -- analysis ------------------------------------------------------------------------------------
@@ -669,44 +708,61 @@ def _discarded(phases: list[Phase]) -> list[dict]:
 class Checker:
     """Kick detection between phases: screenshot HUD, archived HUD frames, PresentMon window."""
 
-    def __init__(self, ff, screen, tail: PmTail | None, run_dir: Path, settle_s: float, beeps: bool):
-        self.ff, self.screen, self.tail, self.run_dir, self.settle_s, self.beeps = ff, screen, tail, run_dir, settle_s, beeps
+    def __init__(self, ff, screen, stream: PmStream | None, run_dir: Path, settle_s: float, beeps: bool):
+        self.ff, self.screen, self.stream, self.run_dir, self.settle_s, self.beeps = ff, screen, stream, run_dir, settle_s, beeps
         self.hud = HudDetector(screen)
+        self.last: dict = {}
 
     def screenshot_in_game(self) -> bool:
         img = grab_gray(self.ff, self.screen)
         return img is not None and self.hud.in_game(*self.hud.crops(img))
 
-    def calibrate(self) -> bool:
-        """Takes the HUD reference once PresentMon says Valorant is rendering a scene, not a menu."""
-        deadline = time.perf_counter() + WAIT_FOR_RANGE_S
+    def calibrate(self, require_range: bool = True, timeout: float = WAIT_FOR_RANGE_S) -> tuple[bool, str]:
+        """Takes the HUD reference once PresentMon says Valorant is rendering a scene, not a menu.
+
+        require_range=False (dry run) only needs PresentMon rows to be arriving."""
+        deadline = time.perf_counter() + timeout
         while time.perf_counter() < deadline:
-            if self.tail:
-                self.tail.poll()
-            if self.tail is None or in_range_now(self.tail.frames):
+            if self.stream:
+                self.stream.poll()
+            frames = self.stream.frames if self.stream else None
+            streaming = frames is None or bool(frames.t)
+            if streaming and (not require_range or frames is None or in_range_now(frames)):
                 img = grab_gray(self.ff, self.screen)
                 if img is not None:
                     self.hud.set_reference(*self.hud.crops(img))
-                    return True
-            beep("out", self.beeps)
-            time.sleep(5)
-        return False
+                    return True, ""
+            if require_range:
+                beep("out", self.beeps)
+            time.sleep(5 if require_range else 1)
+        if self.stream and not self.stream.frames.t:
+            return False, f"no PresentMon rows in {timeout:.0f} s"
+        return False, "never saw the Range"
+
+    def _catch_up(self, until: float) -> float | None:
+        """Waits (<= 4 s) until PresentMon rows reach `until`; returns how long that took."""
+        t0 = time.perf_counter()
+        while time.perf_counter() - t0 < 4:
+            self.stream.poll()
+            if self.stream.frames.t and self.stream.frames.t[-1] >= until:
+                return round(time.perf_counter() - t0, 2)
+            time.sleep(0.25)
+        return None
 
     def check(self, ph: Phase) -> tuple[bool, str, bool]:
-        """(ok, reason, out_of_range_now) for a finished phase."""
-        if not self.screenshot_in_game():
+        """(ok, reason, out_of_range_now) for a finished phase. self.last holds the details."""
+        self.last = {}
+        in_game = self.screenshot_in_game()
+        self.last["screenshot_hud"] = in_game
+        if not in_game:
             return False, "not in the Range at the end of the phase (HUD gone)", True
         ok, reason = archive_check(self.ff, ph, self.run_dir, self.hud, self.settle_s)
         if not ok:
             return False, reason, False
-        if self.tail:
-            deadline = time.perf_counter() + 3
-            while time.perf_counter() < deadline:  # PresentMon flushes about once a second
-                self.tail.poll()
-                if self.tail.frames.t and self.tail.frames.t[-1] >= ph.end - 0.5:
-                    break
-                time.sleep(0.5)
-            ok, reason = window_check(self.tail.frames, ph.measure_from, ph.end)
+        if self.stream:
+            self.last["pm_wait_s"] = self._catch_up(ph.end - 0.5)
+            self.last["pm_rows"] = len(self.stream.frames.t)
+            ok, reason = window_check(self.stream.frames, ph.measure_from, ph.end)
             if not ok:
                 return False, reason, False
         return True, "", False
@@ -730,16 +786,18 @@ class Checker:
 def ab(a) -> int:
     ff = ffm.resolve()
     pm = find_presentmon()
+    running = game.is_running()
     if not a.dry_run:
-        if not game.is_running():
+        if not running:
             print("VALORANT isn't running. Start the Range first, then run this again.")
             return 2
         if pm is None:
             print(f"PresentMon not found. Put PresentMon-<version>-x64.exe in "
                   f"{paths.dev_dir(create=False) / 'tools' / 'presentmon'}")
             return 2
-    else:
-        pm = None
+    # A dry run traces VALORANT when it's open (menus are fine), else every process (without admin,
+    # PresentMon can't single out system processes such as dwm.exe).
+    pm_target = game.GAME_EXE if running else None
     variants = [v.strip() for v in a.variants.split(",")] if a.variants else ORDER
     unknown = [v for v in variants if v not in PRESETS]
     if unknown:
@@ -751,87 +809,100 @@ def ab(a) -> int:
     run_dir = paths.dev_dir() / "ab" / time.strftime("%Y%m%d-%H%M%S")
     (run_dir / "logs").mkdir(parents=True, exist_ok=True)
     beeps = not a.dry_run and not a.no_beep
-    print(f"Recorder A/B ({a.label}): {len(plan)} blocks (longest {longest / 60:.1f} min), about {total / 60:.0f} minutes\n"
-          f"if nothing interrupts it. Switch to VALORANT now and stand still in the Range; measuring starts in {LEAD_IN_S} s.\n"
-          "  ONE beep    = press jump (Space) once, don't touch the mouse\n"
-          "  THREE beeps = you're out of the Range (kicked/menu/pause): go back in and stand still;\n"
-          "                the interrupted block is repeated automatically\n"
-          "  TWO long beeps = done. Nothing else appears while it runs.", flush=True)
+    if a.dry_run:
+        print(f"Dry run: {len(plan)} blocks, about {total / 60:.1f} minutes. PresentMon traces {pm_target or 'every process'}; checks are "
+              "reported, not acted on; no beeps.", flush=True)
+    else:
+        print(f"Recorder A/B ({a.label}): {len(plan)} blocks (longest {longest / 60:.1f} min), about {total / 60:.0f} minutes\n"
+              f"if nothing interrupts it. Switch to VALORANT now and stand still in the Range; measuring starts in {LEAD_IN_S} s.\n"
+              "  ONE beep    = press jump (Space) once, don't touch the mouse\n"
+              "  THREE beeps = you're out of the Range (kicked/menu/pause): go back in and stand still;\n"
+              "                the interrupted block is repeated automatically\n"
+              "  TWO long beeps = done. Nothing else appears while it runs.", flush=True)
 
     priority.lower_this_process()
     enc_avail = encoders.probe(ff.ffmpeg)
     screen = rcommand.probe_screen(ff.ffmpeg, DEFAULT)
-    pm_proc, tail = None, None
-    if pm is not None:
-        pm_csv = run_dir / "presentmon.csv"
-        pm_proc = start_presentmon(pm, pm_csv, total + 2 * WAIT_FOR_RANGE_S + 600, run_dir / "presentmon.log")
-        tail = PmTail(pm_csv)
+    pm_proc = stream = None
     sampler = LoadSampler()
-    sampler.start()
-    time.sleep(LEAD_IN_S)
-
-    checker = None if a.dry_run else Checker(ff, screen, tail, run_dir, a.settle_seconds, beeps)
-    aborted = ""
-    if checker and not checker.calibrate():
-        aborted = "never saw the Range at the start"
     phases: list[Phase] = []
-    seen: set[str] = set()
-    for bi, blk in enumerate(plan):
-        if aborted:
-            break
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            bid = f"b{bi:02d}a{attempt}"
-            done, ok, out_now = [], True, False
-            for name in blk.names:
-                ph = Phase(blk.round, name, block=bid)
-                run_phase(ph, a.phase_seconds, a.settle_seconds, run_dir, ff, enc_avail, screen, sampler,
-                          keep_sample=name not in seen)
-                done.append(ph)
-                if checker:
+    aborted, crashed = "", None
+    try:
+        if pm is not None:
+            pm_proc = start_presentmon(pm, total + 2 * WAIT_FOR_RANGE_S + 600, run_dir / "presentmon.log", pm_target)
+            stream = PmStream()
+            stream.attach(pm_proc.stdout, run_dir / "presentmon.csv")
+        sampler.start()
+        time.sleep(LEAD_IN_S)
+
+        checker = Checker(ff, screen, stream, run_dir, a.settle_seconds, beeps)
+        ok, why = checker.calibrate(require_range=not a.dry_run, timeout=30 if a.dry_run else WAIT_FOR_RANGE_S)
+        if not ok:
+            aborted = f"calibration failed: {why}"
+        seen: set[str] = set()
+        for bi, blk in enumerate(plan):
+            if aborted:
+                break
+            for attempt in range(1, MAX_ATTEMPTS + 1):
+                bid = f"b{bi:02d}a{attempt}"
+                done, ok, out_now = [], True, False
+                for name in blk.names:
+                    ph = Phase(blk.round, name, block=bid)
+                    run_phase(ph, a.phase_seconds, a.settle_seconds, run_dir, ff, enc_avail, screen, sampler,
+                              keep_sample=name not in seen)
+                    done.append(ph)
                     ok, reason, out_now = checker.check(ph)
-                    if not ok:
+                    if a.dry_run:  # report only: in the menus every check would fail
+                        ph.check = f"{'pass' if ok else 'FAIL: ' + reason} {checker.last}"
+                        ok = True
+                    elif not ok:
                         ph.valid, ph.reason = False, reason
                         break
-            if not ok:
-                for p in done:
-                    if p.valid:
-                        p.valid, p.reason = False, f"block {bid} repeated"
-            phases.extend(done)
-            if ok:
-                seen.update(blk.names)
-                break
-            if out_now and not checker.wait_for_range():
-                aborted = "waited too long for a return to the Range"
-                break
-        if bi < len(plan) - 1 and not aborted:
-            beep("jump", beeps)
-            time.sleep(BREAK_S)
+                if not ok:
+                    for p in done:
+                        if p.valid:
+                            p.valid, p.reason = False, f"block {bid} repeated"
+                phases.extend(done)
+                if ok:
+                    seen.update(blk.names)
+                    break
+                if out_now and not checker.wait_for_range():
+                    aborted = "waited too long for a return to the Range"
+                    break
+            if bi < len(plan) - 1 and not aborted:
+                beep("jump", beeps)
+                time.sleep(BREAK_S)
+    except BaseException as e:  # Ctrl+C or a bug: still stop PresentMon and write what we have
+        crashed = e
+        aborted = f"{type(e).__name__}: {e}"
+    finally:
+        sampler.stop.set()
+        if pm is not None:
+            stop_presentmon(pm, pm_proc, stream)
     beep("done", beeps)
 
-    sampler.stop.set()
-    if pm_proc is not None:
-        pm_proc.terminate()  # the CSV is written row by row
-        try:
-            pm_proc.wait(10)
-        except subprocess.TimeoutExpired:
-            pm_proc.kill()
-        subprocess.run([str(pm), "--terminate_existing_session", "--session_name", PM_SESSION],
-                       capture_output=True, creationflags=priority.NO_WINDOW)
-
-    fr = load_presentmon(run_dir / "presentmon.csv") if (run_dir / "presentmon.csv").exists() else None
+    csv_path = run_dir / "presentmon.csv"
+    fr = load_presentmon(csv_path) if csv_path.exists() and csv_path.stat().st_size else None
     per_variant = compare(phases, fr, sampler)
     off_all = [s for s in (frame_stats(fr, p.measure_from, p.end) for p in phases if p.name == OFF and p.valid)
                if s] if fr else []
+    note = f"ABORTED: {aborted}" if aborted else ""
+    if a.dry_run:
+        note = (note + "\n" if note else "") + (
+            f"DRY RUN (PresentMon target {pm_target or 'every process'}): rows streamed live {stream.lines_seen if stream else 0}, "
+            f"HUD reference {'taken' if checker.hud.ref is not None else 'missing'}\n"
+            + "\n".join(f"  check {p.block} {p.name}: {p.check}" for p in phases))
     meta = {"date": time.strftime("%Y-%m-%d %H:%M"), "label": a.label, "screen": screen, "encoders": enc_avail,
             "phase_s": a.phase_seconds, "settle_s": a.settle_seconds, "rounds": a.rounds,
-            "presentmon": pm.name if pm else None, "run_dir": str(run_dir),
-            "note": f"ABORTED: {aborted}" if aborted else ""}
+            "presentmon": pm.name if pm else None, "run_dir": str(run_dir), "note": note}
     (run_dir / "ab_result.json").write_text(json.dumps(
         {"meta": meta, "phases": [p.__dict__ for p in phases], "per_variant": per_variant, "off": off_all},
         indent=1, default=str))
     report = run_dir / "ab_result.txt"
     report.write_text(summary_text(meta, per_variant, off_all, _discarded(phases), variants), encoding="utf-8")
     print(f"Done. Paste the contents of this file back:\n  {report}")
+    if crashed is not None and not isinstance(crashed, KeyboardInterrupt):
+        raise crashed
     return 0
 
 
@@ -945,7 +1016,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--settle-seconds", type=float, default=7.0)
     ap.add_argument("--variants", default="", help="comma-separated preset names (default: all)")
     ap.add_argument("--no-beep", action="store_true")
-    ap.add_argument("--dry-run", action="store_true", help="desktop plumbing check: no game, PresentMon or beeps")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="end-to-end check outside the Range: PresentMon, calibration and checks report only, no beeps")
     ap.add_argument("--match", action="store_true", help="full-match check with the default recorder")
     ap.add_argument("--preset", default="", help="--match only: record with this preset instead of the default")
     ap.add_argument("--reanalyze", default="", help="re-check an earlier run folder and write ab_result_clean.txt")

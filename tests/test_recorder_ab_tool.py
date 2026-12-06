@@ -36,7 +36,7 @@ def pm_lines(segments: list[tuple]) -> list[str]:
 
 
 def write_pm(path: Path, segments: list[tuple]) -> None:
-    path.write_text("﻿" + "\n".join([HEADER, *pm_lines(segments)]) + "\n", encoding="utf-8")
+    path.write_text("\ufeff" + "\n".join([HEADER, *pm_lines(segments)]) + "\n", encoding="utf-8")
 
 
 def frames(segments: list[tuple], tmp_path: Path) -> ab.Frames:
@@ -72,18 +72,23 @@ def test_presentmon_frames_and_stats_on_the_qpc_clock(tmp_path):
     assert ab.frame_stats(fr, 200.0, 201.0) is None  # no frames: no stats
 
 
-def test_pm_tail_reads_rows_as_presentmon_appends_them(tmp_path):
-    p = tmp_path / "pm.csv"
+def test_pm_stream_reads_presentmon_stdout_and_saves_the_csv(tmp_path):
+    # PresentMon holds its --output_file without read sharing, so the tool reads --output_stdout instead.
+    import io
+
     rows = pm_lines([(0.0, 1.0, 10.0, FLIP, 0.8)])
-    tail = ab.PmTail(p, freq=FREQ)
-    assert tail.poll() == 0  # not created yet
-    text = "﻿" + HEADER + "\n" + "\n".join(rows[:40]) + "\n" + rows[40][:15]  # last row half-written
-    p.write_bytes(text.encode("utf-8"))
-    assert tail.poll() == 40
-    with p.open("ab") as f:
-        f.write((rows[40][15:] + "\n" + "\n".join(rows[41:]) + "\n").encode("utf-8"))
-    assert tail.poll() == len(rows) - 40
-    assert len(tail.frames.t) == len(rows) and tail.frames.mode[-1] == FLIP
+    stream = ab.PmStream(freq=FREQ)
+    assert stream.poll() == 0
+    crlf = "\r\n"
+    stdout = io.BytesIO(("\ufeff" + HEADER + crlf + crlf.join(rows) + crlf).encode("utf-8"))
+    raw = tmp_path / "presentmon.csv"
+    stream.attach(stdout, raw)
+    stream.wait_closed()
+    assert stream.poll() == len(rows) and stream.poll() == 0
+    assert len(stream.frames.t) == len(rows) and stream.frames.mode[-1] == FLIP
+    assert stream.lines_seen == len(rows) + 1
+    saved = ab.load_presentmon(raw, freq=FREQ)  # the saved copy is what --reanalyze reads later
+    assert saved.t == stream.frames.t and crlf.encode() not in raw.read_bytes()
 
 
 def test_window_check_flags_menus_loading_and_scene_changes(tmp_path):
