@@ -78,6 +78,7 @@ def _real_openai_response(text=json.dumps(REPORT), cached=0, written=0, calls=No
     return Response.model_validate({
         "id": "resp_real", "created_at": 0, "model": "gpt-6-luna", "object": "response", "output": out,
         "parallel_tool_calls": True, "tool_choice": "auto", "tools": [], "status": "completed",
+        "text": {"format": {"type": "json_schema", "name": "coach_report", "schema": {"type": "object"}, "strict": True}},
         "usage": {"input_tokens": 3000, "output_tokens": 400, "total_tokens": 3400,
                   "input_tokens_details": {"cached_tokens": cached, "cache_write_tokens": written},
                   "output_tokens_details": {"reasoning_tokens": 100}}})
@@ -101,15 +102,17 @@ def test_live_script_end_to_end_records_fixtures_once_and_ledgers_every_call(san
             "arguments": json.dumps({"clip_id": "round_02", "t_s": [-2.0]})}
     FakeOpenAI.responses = [
         _real_openai_response(calls=[tool]), _real_openai_response(),            # strict_plus_tool
+        _real_openai_response(calls=[tool]), _real_openai_response(),            # tool_reasoning
         _real_openai_response(written=2048), _real_openai_response(cached=2048),  # cache_repeat
+        _real_openai_response(written=2048),                                      # cache_long
         _real_openai_response(written=2048), _real_openai_response(cached=2048),  # v01_postgame
     ]
     assert live.main() == 0
     names = sorted(p.name for p in fx.FIXTURE_DIR.glob("*.json"))
-    assert names == ["cache_repeat.openai.json", "image_tokens.openai.json", "strict_plus_tool.openai.json",
-                     "v01_postgame.openai.json"]
+    assert names == ["cache_long.openai.json", "cache_repeat.openai.json", "image_tokens.openai.json", "strict_plus_tool.openai.json",
+                     "tool_reasoning.openai.json", "v01_postgame.openai.json"]
     rows = led.rows()
-    assert len(rows) == 2 + 6  # two free image-count rows, then one row per report call (tool round trip = 2)
+    assert len(rows) == 2 + 9  # two free image-count rows, then one row per report call (tool round trip = 2)
     assert all(float(r["cost_usd"]) < 0.01 for r in rows)  # cheapest model, tiny inputs
     assert all(r["model"] in ("gpt-6.2-sol", "gpt-6-luna") for r in rows)
     # smallest inputs: the frames the script sends are 640x360
@@ -183,3 +186,26 @@ def test_every_recorded_live_response_normalizes_consistently(path):
             u = usage_anthropic(r.usage)
             assert u.total_input == r.usage.input_tokens + (r.usage.cache_read_input_tokens or 0) + (r.usage.cache_creation_input_tokens or 0)
         assert u.output_tokens == r.usage.output_tokens
+
+
+@pytest.mark.parametrize("name", ["strict_plus_tool", "tool_reasoning"])
+def test_the_recorded_tool_round_trip_replays_through_the_client(name, tmp_path, monkeypatch):
+    """The real OpenAI function_call (+ reasoning) items go through our loop and come back as a report."""
+    from fakes import packet_and_media
+
+    path = ROOT / f"tests/fixtures/live/{name}.openai.json"
+    if not path.exists():
+        pytest.skip("not recorded")
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-0123456789abcdef")
+    monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+    FakeOpenAI.reset(*[fx.load_openai(d) for d in rec["responses"]])
+    packet, media = packet_and_media(tmp_path)
+    res = CoachClient(CoachConfig(model=rec["model"], frames_mode="tool"), None).report(packet, media, None)
+    assert res.calls == len(rec["responses"]) == rec["tool_round_trips"] + 1
+    second_input = FakeOpenAI.calls[1]["input"]
+    assert [i.get("type") for i in second_input if i.get("type") == "function_call_output"] == ["function_call_output"]
+    if "reasoning" in rec.get("first_turn_items", []):  # replayed with store=False: encrypted content goes back
+        reasoning = [i for i in second_input if i.get("type") == "reasoning"]
+        assert reasoning and reasoning[0].get("encrypted_content")
+    assert res.report.match_summary and res.usage.output_tokens > 0

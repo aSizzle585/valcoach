@@ -12,7 +12,9 @@ fixture in tests/fixtures/live/ so the same experiment never runs twice (--force
 Experiments
   image_tokens     image tokens for a 1280x720 frame, from the free token-count endpoints (full coaching models)
   strict_plus_tool strict structured output + the get_frames tool in ONE request, with a tool round trip
+  tool_reasoning   the same at effort "high", so reasoning items precede the tool call and must be replayed
   cache_repeat     the same request twice: the second must show cache reads
+  cache_long       cache_ttl = "long" (OpenAI prompt_cache_options ttl 12h / Anthropic 1h breakpoint) is accepted
   v01_postgame     a real v0.1 match packet (data/matches) through CoachClient, twice, logged to api_calls
 """
 
@@ -136,8 +138,8 @@ def tiny_media(tmp: Path) -> tuple[dict, dict[int, RoundMedia]]:
     return packet, {keep: media[keep]}
 
 
-def make_client(provider: str, tmp: Path, **cfg_kw):
-    cfg = CoachConfig(provider=provider, model=DEV_MODEL[provider], effort="low", max_tokens=8000, **cfg_kw)
+def make_client(provider: str, tmp: Path, effort: str = "low", **cfg_kw):
+    cfg = CoachConfig(provider=provider, model=DEV_MODEL[provider], effort=effort, max_tokens=8000, **cfg_kw)
     log = LedgerLog(DB_PATH, JSONL_PATH)
     client = CoachClient(cfg, log)
     rec = Recorder(client.provider())
@@ -179,6 +181,21 @@ def exp_strict_plus_tool(provider: str) -> None:
                 {"tool_round_trips": res.calls - 1})
 
 
+def exp_tool_reasoning(provider: str) -> None:
+    """Same as strict_plus_tool at the real coaching effort: a reasoning item may precede the tool call,
+    and it has to be replayed (OpenAI store=False: encrypted content; Anthropic: thinking blocks)."""
+    with tempfile.TemporaryDirectory() as t:
+        packet, media = tiny_media(Path(t))
+        client, log, rec = make_client(provider, Path(t), effort="high", frames_mode="tool")
+        log.experiment = "tool_reasoning"
+        budget(3 * estimate_cost(5_000, client.model, 8_000), "tool+high effort")
+        res = client.report(packet, media, None)
+        first_types = [i.get("type") for i in (rec.raw[0].get("output") or rec.raw[0].get("content") or [])]
+        print(f"  {res.calls - 1} round trip(s); first turn items: {first_types}; ${res.cost_usd:.4f}")
+        fx.save("tool_reasoning", provider, client.model, f"first turn items: {first_types}", rec.raw,
+                {"tool_round_trips": res.calls - 1, "first_turn_items": first_types})
+
+
 def exp_cache_repeat(provider: str) -> None:
     with tempfile.TemporaryDirectory() as t:
         packet, media = tiny_media(Path(t))
@@ -190,6 +207,18 @@ def exp_cache_repeat(provider: str) -> None:
         print(f"  call 1: cache read {a.usage.cache_read_tokens}, written {a.usage.cache_write_short_tokens + a.usage.cache_write_long_tokens}"
               f"; call 2: cache read {b.usage.cache_read_tokens} of {b.usage.total_input}")
         fx.save("cache_repeat", provider, client.model, f"second call cache_read={b.usage.cache_read_tokens}", rec.raw)
+
+
+def exp_cache_long(provider: str) -> None:
+    with tempfile.TemporaryDirectory() as t:
+        packet, media = tiny_media(Path(t))
+        client, log, rec = make_client(provider, Path(t), send_frames=False, cache_ttl="long")
+        log.experiment = "cache_long"
+        budget(estimate_cost(5_000, client.model, 6_000), "long TTL")
+        r = client.report(packet, media, None)
+        u = r.usage
+        print(f"  accepted; written short {u.cache_write_short_tokens}, long {u.cache_write_long_tokens}, read {u.cache_read_tokens}")
+        fx.save("cache_long", provider, client.model, f"long-TTL writes: {u.cache_write_long_tokens}", rec.raw)
 
 
 def exp_v01_postgame(provider: str) -> None:
@@ -204,8 +233,8 @@ def exp_v01_postgame(provider: str) -> None:
         fx.save("v01_postgame", provider, client.model, "real v0.1 packet, 1 round, 2 frames at 640x360, run twice", rec.raw)
 
 
-EXPERIMENTS = {"image_tokens": exp_image_tokens, "strict_plus_tool": exp_strict_plus_tool,
-               "cache_repeat": exp_cache_repeat, "v01_postgame": exp_v01_postgame}
+EXPERIMENTS = {"image_tokens": exp_image_tokens, "strict_plus_tool": exp_strict_plus_tool, "tool_reasoning": exp_tool_reasoning,
+               "cache_repeat": exp_cache_repeat, "cache_long": exp_cache_long, "v01_postgame": exp_v01_postgame}
 
 
 def main() -> int:

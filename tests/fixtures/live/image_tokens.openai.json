@@ -1,0 +1,18 @@
+{
+ "provider": "openai",
+ "model": "gpt-6.2-sol,gpt-6-luna",
+ "note": "free token-count endpoint, noise 1280x720 JPEG",
+ "responses": [],
+ "counts": {
+  "gpt-6.2-sol": {
+   "text_only": 297,
+   "with_1280x720_frame": 1402,
+   "image_tokens": 1105
+  },
+  "gpt-6-luna": {
+   "text_only": 212,
+   "with_1280x720_frame": 1317,
+   "image_tokens": 1105
+  }
+ }
+}

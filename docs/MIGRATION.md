@@ -1,6 +1,6 @@
 # Migration plan: v0.1 → v0.2
 
-> **Status:** Phases 0 and 1 are built and committed. Phase 1's live API checks are **not run yet**: the `OPENAI_API_KEY` in the environment is expired, and no Anthropic key is set (see "Phase 1" below). Phase 2 waits for your OK. The in-game FPS A/B is done (S1 results).
+> **Status:** Phases 0 and 1 are done. Phase 1's OpenAI live checks ran (results below); the Anthropic live checks are **pending a key** and don't block Phase 2. Phase 2 waits for your OK. The in-game FPS A/B is done (S1 results).
 > Target design: [ARCHITECTURE.md](ARCHITECTURE.md). Settings: [SETTINGS.md](SETTINGS.md).
 > Nothing gets deleted without asking at that phase. Every deletion is marked **[ask]**.
 
@@ -211,7 +211,7 @@ Spike `tools/spikes/s3_minimap.py` on the v0.1 Haven recording. The crops are th
 
 **Your settings stay as they are** (decision 1). With your rotate-on, centered-on minimap, position comes out under 1 m and facing about 4° at the median. Fixed and uncentered modes are simpler (a direct icon lookup) and will be validated on short recordings made with those settings in Phase 3.
 
-## Phase 1: Both providers behind one interface (built; live checks pending a key)
+## Phase 1: Both providers behind one interface (done; Anthropic live checks pending a key)
 
 **Built** (nothing in the app's behaviour changed except that coaching now goes through the new client):
 - `coach/client.py`: `CoachClient.report()` and `.followup()`, a `get_frames` tool loop (`frames_mode = "tool"`; `"inline"` stays the default and sends keyframes like v0.1), `count_input_tokens()` for the dry run.
@@ -221,20 +221,37 @@ Spike `tools/spikes/s3_minimap.py` on the v0.1 Haven recording. The crops are th
 - `coach/calllog.py` + `storage.py`: every call, failed ones included, writes a row to `api_calls` and a line to `logs/api_calls.jsonl`: input / cache read / cache write (by TTL) / output / reasoning, cost, model, request id, duration, stop reason, raw usage. Refusals and truncations keep their tokens.
 - Cache settings: Anthropic gets two breakpoints (system prompt 1 h; match context 5 min, or 1 h with `cache_ttl = "long"`). OpenAI caches automatically; the client sets a stable `prompt_cache_key` and, only for `cache_ttl = "long"`, `prompt_cache_options.ttl = "12h"`.
 - `core/gate.py`: every coach call and the dry-run count call `gate.require_post_match()` and refuse while `LIVE`. The orchestrator that sets `LIVE` arrives in Phase 4; a bare process stays in `NO_GAME`.
-- **Budget tooling:** `tools/api_ledger.py` (caps), `tools/live_phase1.py` (the live checks: image tokens, strict output + tool, cache repeat, a real v0.1 post-game run; records fixtures once into `tests/fixtures/live/`, skips what's recorded), `tools/live_fixtures.py`. `tests/conftest.py` blocks sockets and clears keys in every test.
+- **Budget tooling:** `tools/api_ledger.py` (caps), `tools/live_phase1.py` (the live checks: image tokens, strict output + tool, the same at high effort, cache repeat, long TTL, a real v0.1 packet run; records fixtures once into `tests/fixtures/live/`, skips what's recorded), `tools/live_fixtures.py`. `tests/conftest.py` blocks sockets and clears keys in every test.
 - Tests moved from the per-provider v0.1 tests to the one interface (same failure cases): `test_coach_errors.py`, `test_coach_client.py`, `test_coach_pricing.py`, `test_live_tooling.py`. The live script itself is tested offline end to end with fake SDK clients.
 
-**Live checks: blocked, not run.** The OpenAI key in the environment (user and process, identical) returns `401 Your API key has expired`, and no `ANTHROPIC_API_KEY` is set, so no live call has succeeded and **Phase 1 spend is $0.00**. Nothing was recorded, so none of these is verified against a real API yet:
-- strict structured output + a `get_frames` tool in one request, and replaying reasoning items with `store=False` (OpenAI) or tool results with `output_config` (Anthropic)
-- image tokens for a 1280×720 frame on `gpt-6.2-sol` and `claude-opus-5-5` (free count endpoints)
-- that a repeated request reports cache reads, and whether a follow-up with a different output schema still hits the report's cache
-- whether `prompt_cache_options` is accepted on `gpt-6-luna`
+**Live checks, OpenAI (2026-12-05, new key, `gpt-6-luna` except where noted).** Fixtures are in `tests/fixtures/live/` and replay in pytest.
 
-To run them once there's a working key: `.venv\Scripts\python tools\live_phase1.py` (OpenAI, `gpt-6-luna`; est. well under $0.05 in total). With an Anthropic key too: `... --provider anthropic` (`claude-haiku-5-5`). Anthropic has no key at all yet, so its half is fake-tested only.
+| Question | Result |
+|---|---|
+| Strict structured output **together with** a `get_frames` tool in one request | **Works.** One request carried both; the model made one `get_frames` round trip and the next turn returned a schema-valid report. The recorded `function_call` replays through `CoachClient` in a test. |
+| Replaying reasoning items with `store=False` in a tool loop | **Works at the real coaching effort (`high`).** The first turn was `[reasoning, function_call]`; we sent the reasoning item back with `include = ["reasoning.encrypted_content"]` and the second turn was accepted. (At effort `low` the first turn had no reasoning item, so it proves nothing there.) |
+| Image tokens for a 1280×720 frame (free count endpoint) | **1,105 tokens** on both `gpt-6.2-sol` and `gpt-6-luna` (frame vs text-only request). Matches the ~1,100 estimate for the 1.2× patch model. |
+| Repeated identical request shows cache reads | **Yes.** Call 1: 2,217 tokens written, 0 read. Call 2: **2,217 of 2,220 read**. In a tool loop the second turn also read the first turn's 2,354-token prefix and wrote only the new 652. |
+| `prompt_cache_options` accepted on `gpt-6-luna` | **Yes**, with `ttl: "12h"`: the 2,217 written tokens were counted as `ttl_12h_tokens`. |
+
+- **Caching has a cost on the first call.** OpenAI writes the cache automatically and bills those tokens at the write price. On luna that's $0.125 vs $0.10 per million, +25% on the input of a one-off request; the saving comes only when the prefix repeats (reads are $0.01). It's not worth fighting for a once-per-match report, but it matters for tool loops and follow-ups, which do repeat the prefix. Not tested whether a follow-up with a different output schema keeps the report's cache (Phase 6).
+- **Pricing check:** hand-calculated from the raw usage for three live rows (e.g. cache_repeat call 2: 3 × $0.10 + 2,217 × $0.01 + 1,142 × $0.50 per million = $0.000593); `pricing.py` agrees.
+
+**Exit item, real v0.1 post-game run:** `python -m valcoach analyze <id>` on the cached Swiftplay match `453dcba9`, with `gpt-6-luna`, effort low, no recording so no frames (run on a temporary copy of its cached match data, so your earlier `gpt-6.2-sol` report wasn't overwritten):
+- It wrote one `api_calls` row: **4,675 input tokens = 3 uncached + 0 cache-read + 4,672 cache-written (30m), 1,717 output of which 289 reasoning**, `stop_reason = completed`, 13.0 s, **$0.0014**.
+- The printed line read "Report done: 4,675 in (0 cached) / 1,717 out tokens, ~$0.001", the JSONL line holds the same numbers plus the raw usage, and the report parsed.
+
+**Spend:** Phase 1 **$0.0081** of its $0.50 cap (11 priced calls; the image-token counts were free). Development total **$0.0871** of $3.00 (that includes $0.079 of pre-ledger v0.1 runs recorded under phase 0).
+
+**Anthropic: pending a key.** No `ANTHROPIC_API_KEY` exists, so these are unverified and fake-tested only. They don't block Phase 2; run `.venv\Scripts\python tools\live_phase1.py --provider anthropic` (`claude-haiku-5-5`, cents) when a key exists:
+- strict `output_config.format` together with the `get_frames` tool in one request, and replaying `thinking` blocks and `tool_result` images
+- image tokens for 1280×720 on `claude-opus-5-5` (the free `count_tokens`)
+- cache reads on a repeated request, and the 1 h breakpoints with `cache_ttl = "long"`
+- the real prices and cache-write rates for `claude-haiku-5-5` (unverified, billed at the plain input price as an upper bound)
 
 **Exit:**
 - [x] Fake-client tests for both providers check request shape, usage normalization and cost math with each provider's field semantics, that no key appears in logs, and the `LIVE` refusal.
-- [ ] A real v0.1 post-game run on OpenAI writes an `api_calls` row with sensible cached and uncached numbers. (Needs a valid key; it's `v01_postgame` in the live script.)
+- [x] A real v0.1 post-game run on OpenAI writes an `api_calls` row with sensible cached and uncached numbers (above).
 
 ## Phase 2: recorder/
 

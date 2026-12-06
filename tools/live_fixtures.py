@@ -23,13 +23,13 @@ def _clean(obj):
 
 
 def dump_openai(resp) -> dict:
-    d = _clean(resp.model_dump(mode="json", exclude_none=True))
+    d = _clean(resp.model_dump(mode="json", exclude_none=True, by_alias=True))
     d["id"] = "resp_FIXTURE"
     return d
 
 
 def dump_anthropic(msg) -> dict:
-    d = _clean(msg.model_dump(mode="json", exclude_none=True))
+    d = _clean(msg.model_dump(mode="json", exclude_none=True, by_alias=True))
     d["id"] = "msg_FIXTURE"
     return d
 

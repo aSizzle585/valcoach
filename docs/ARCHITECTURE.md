@@ -185,8 +185,8 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 | Cache read price | 0.05× input on gpt-6.2-sol/astra | 0.05× on Opus 5.5 / Sonnet 5.5 |
 | What breaks the cache | any prefix change, including `tools` and `text.format` | any prefix change; also changes to images, `tool_choice`, effort/thinking |
 | Usage fields | `input_tokens` **includes** cached and written: `input_tokens_details.cached_tokens`, `.cache_write_tokens` (`.cache_write_tokens_details.ttl_30m_tokens/ttl_12h_tokens`); `output_tokens`, `output_tokens_details.reasoning_tokens` | `input_tokens` **excludes** cache: `cache_read_input_tokens`, `cache_creation_input_tokens` (`cache_creation.ephemeral_5m/1h_input_tokens`); `output_tokens` |
-| Image tokens | 32-px patches × multiplier (1.2 for gpt-6-astra / gpt-5.6 family) ≈ 1,100 tokens for 1280×720 at `high`. **gpt-6.2 isn't listed yet; measure it.** | measure with `count_tokens` |
-| Structured output + tools together | **unconfirmed** in the docs. Built and fake-tested in Phase 1; the live check is pending a working key (MIGRATION.md, Phase 1) | same |
+| Image tokens | **1,105 tokens for a 1280×720 frame** on gpt-6.2-sol and gpt-6-luna (measured 2026-12-05 with the token-count endpoint) | measure with `count_tokens` (pending a key) |
+| Structured output + tools together | **Works** (live, 2026-12-05, gpt-6-luna): strict `json_schema` plus a function tool in one request; reasoning items replayed with `include=["reasoning.encrypted_content"]` under `store=False` | **Pending a key**; built and fake-tested |
 
 **Prices**, USD per million tokens, standard tier. `pricing.py` holds these; recheck when updating.
 

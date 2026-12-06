@@ -1,0 +1,412 @@
+{
+ "provider": "openai",
+ "model": "gpt-6-luna",
+ "note": "real v0.1 packet, 1 round, 2 frames at 640x360, run twice",
+ "responses": [
+  {
+   "id": "resp_FIXTURE",
+   "created_at": 1796520469.0,
+   "instructions": "You are a Valorant coach reviewing one of your student's own matches after it ended. The student plays solo queue and wants honest, specific coaching they can act on in their next match.\n\n## What you receive\n- `match`: map, mode, result, the student's agent and stats.\n- `rounds_overview`: one line per round (side, result, economy, kills, damage, how they died). Use it for patterns across the whole match, not just the flagged rounds.\n- `flagged_rounds`: the rounds a rule-based detector scored as worst for the student, with the detector's reasons, the round's kill timeline, everyone's economy, and positions at the moment the student died. Callouts are the nearest named map region to a coordinate, so treat them as approximate.\n- Images: for each flagged round, keyframes from the student's screen at offsets relative to their death (0s = the death, or the round's last kill if they survived). Video alignment can be off by a second or two.\n- `highlights`: rounds that went well.\n- Other players are anonymized as \"Ally <agent>\" / \"Enemy <agent>\"; the student is \"You (<agent>)\".\n\n## How to coach\n- Find the one decision or habit that most changed each flagged round's outcome. Typical categories: positioning and angles, peek timing and dry peeks, spacing for trades, utility usage, rotations and timing, post-plant / retake play, economy, and mechanics.\n- Only call something a mechanical issue (crosshair placement, counter-strafing, spray control) when a frame actually shows it, e.g. the crosshair visibly far from where the enemy appeared. Match data alone can't diagnose aim.\n- The detector's reasons are hints, not verdicts. If the data shows the death was reasonable (for example a planned trade, or a death while doing the team's job), say so and give low priority to it.\n- Prefer recurring patterns over one-offs: if the same mistake shows up in several rounds, that's a top habit.\n- If a frame is unclear, shows a buy menu or a different moment than expected, or contradicts the data, say so and lower your confidence rather than guessing.\n- Give the alternative as something concrete to do next time (\"hold the off-angle from A Site Box until your Sova's drone clears Main\") and a short drill or habit to practice.\n- Economy: judge buys against the team's buy and the next round's money. Reference credit rules: round win 3,000; loss 1,900, then 2,400, then 2,900 for consecutive losses; +300 to each attacker for a spike plant; +200 per kill; credits cap at 9,000.\n- Statistics: use only numbers given to you (the student's data or the benchmarks below). Never invent a statistic. Pro benchmarks come from coordinated teams, so present them as a directional reference, not a rule for solo queue.\n\n## Style\nWrite directly to the student (\"you\"), like a good coach: candid, specific, encouraging where it's earned. Keep each field to 1-3 sentences; `match_summary` 2-4 sentences; 1-3 `top_habits`. Use the 1-based round numbers from the packet. Include one entry in `rounds` per flagged round.\n\n## Benchmarks\nNo benchmark data is loaded. Coach from fundamentals and the student's own data.\n",
+   "metadata": {},
+   "model": "gpt-6-luna",
+   "object": "response",
+   "output": [
+    {
+     "id": "msg_09215ed3388d8a23016b14ba1555d887d29e1913319148337a",
+     "content": [
+      {
+       "annotations": [],
+       "text": "{\n  \"match_summary\": \"You opened strongly, including a four-kill Ghost round, but lost 2\u20135 after dropping both full-buy defense rounds and all three attack rounds. The clearest actionable issue is the early, untraded death in R3: you were holding close to the A Site box while several attackers were still alive and approaching from multiple A-side lanes.\",\n  \"focus_for_next_match\": \"On defense, prioritize surviving the first contact and keeping an escape route: hold a safer angle, take one fight, then reposition rather than staying exposed to a multi-player hit. On attack, use a teammate or utility to help clear the first dangerous angle before you commit.\",\n  \"top_habits\": [\n    {\n      \"habit\": \"Avoid isolated early contact on defense when the enemy can pressure from several lanes.\",\n      \"evidence_rounds\": [3],\n      \"fix\": \"In R3, play a deeper A Site angle with cover and a planned retreat toward Tower or Link; only re-peek after teammate contact or utility gives you information.\",\n      \"drill\": \"In a custom Haven, practice holding A from cover, taking one shot, and immediately falling back without wide-swinging.\"\n    },\n    {\n      \"habit\": \"Use teammate spacing and utility to make first contact more tradeable.\",\n      \"evidence_rounds\": [3, 5, 6, 7],\n      \"fix\": \"Before taking an entry or contesting space, check whether a teammate can trade you; if not, wait for them or ask for a flash, scan, or other clear.\",\n      \"drill\": \"For your next match, call your intended entry and wait until one teammate is close enough to follow before crossing the first contested angle.\"\n    }\n  ],\n  \"economy_review\": \"Your buys broadly matched the team's buy state: full in R3\u2013R4, eco in R5, a Sheriff half-buy in R6, and full in R7. R6's Sheriff was a reasonable lower-cost choice alongside a team semi-buy, though the packet does not show your remaining credits or the team's next-round plan, so there is not enough to call it an economy mistake.\",\n  \"positives\": [\n    \"Your R1 Ghost round was a strong start: four kills and survival helped secure the opening win.\",\n    \"You also survived R2 after contributing two kills, so the first two rounds show you can convert value without forcing unnecessary fights.\"\n  ],\n  \"rounds\": [\n    {\n      \"round\": 3,\n      \"what_happened\": \"You died first on A Site 14 seconds into a full-buy defense round, to a Sage positioned around A Sewer. The frame near the death shows you tight to the large Site box with your weapon lowered as you appear to begin using utility; the timeline then records another death to Hush at 0:20, so the exact visual timing is not perfectly aligned.\",\n      \"key_mistake\": \"The main issue is taking early contact from a position that appears difficult to disengage from while the attackers were still alive across A-side lanes. Your nearby teammates were not positioned to trade immediately, and the eventual fight left your team down early.\",\n      \"why_it_matters\": \"As the defender, your life and information are valuable before the attackers commit. An untraded first death gives the attackers safer space and makes the retake harder; the round was ultimately lost.\",\n      \"do_instead\": \"Hold A from a deeper angle with cover and a retreat path, and use Clove utility only when it helps you disengage or supports a coordinated contest. After your first contact, fall back and let a teammate re-peek or trade.\",\n      \"drill\": \"In a custom Haven, rehearse one-shot-and-fall-back holds from A Site toward Tower or Link; focus on keeping cover between you and the next attacker.\",\n      \"confidence\": \"medium\"\n    },\n    {\n      \"round\": 6,\n      \"what_happened\": \"You died untraded to Enemy Hush during an attack-side defuse loss, dealing no damage. The detector flags the death, but there is no timeline, position data, or image for this round to establish what angle you took or whether a teammate could trade.\",\n      \"key_mistake\": \"The available evidence cannot identify a specific decision mistake beyond the untraded death and lack of damage; do not treat this as proof of a bad peek or aim issue.\",\n      \"why_it_matters\": \"If you are taking a first contested angle alone, the team loses a player without gaining damage or a trade. But without the round context, the priority of this round's death is low.\",\n      \"do_instead\": \"On attack, call your route and move with a teammate, or wait for utility to clear the next angle before exposing yourself. Review the round's own footage to identify the exact contact before changing your positioning.\",\n      \"drill\": \"Practice a simple entry routine in your next few rounds: identify your nearest trade partner, wait for them to be in range, then clear one angle at a time.\",\n      \"confidence\": \"low\"\n    }\n  ]\n}",
+       "type": "output_text",
+       "logprobs": []
+      }
+     ],
+     "role": "assistant",
+     "status": "completed",
+     "type": "message",
+     "phase": "final_answer"
+    }
+   ],
+   "parallel_tool_calls": true,
+   "temperature": 1.0,
+   "tool_choice": "auto",
+   "tools": [],
+   "top_p": 0.98,
+   "background": false,
+   "completed_at": 1796520476.0,
+   "image": {
+    "context_compression": "disabled"
+   },
+   "input_transformations": [],
+   "max_output_tokens": 8000,
+   "prompt_cache_key": "valcoach-e3d0b96fc766216c",
+   "prompt_cache_retention": "24h",
+   "reasoning": {
+    "context": "all_turns",
+    "effort": "low",
+    "mode": "standard"
+   },
+   "service_tier": "default",
+   "status": "completed",
+   "text": {
+    "format": {
+     "name": "coach_report",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "match_summary": {
+        "type": "string"
+       },
+       "focus_for_next_match": {
+        "type": "string"
+       },
+       "top_habits": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "habit": {
+           "type": "string"
+          },
+          "evidence_rounds": {
+           "type": "array",
+           "items": {
+            "type": "integer"
+           }
+          },
+          "fix": {
+           "type": "string"
+          },
+          "drill": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "habit",
+          "evidence_rounds",
+          "fix",
+          "drill"
+         ],
+         "additionalProperties": false
+        }
+       },
+       "economy_review": {
+        "type": "string"
+       },
+       "positives": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "rounds": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "round": {
+           "type": "integer"
+          },
+          "what_happened": {
+           "type": "string"
+          },
+          "key_mistake": {
+           "type": "string"
+          },
+          "why_it_matters": {
+           "type": "string"
+          },
+          "do_instead": {
+           "type": "string"
+          },
+          "drill": {
+           "type": "string"
+          },
+          "confidence": {
+           "type": "string",
+           "enum": [
+            "low",
+            "medium",
+            "high"
+           ]
+          }
+         },
+         "required": [
+          "round",
+          "what_happened",
+          "key_mistake",
+          "why_it_matters",
+          "do_instead",
+          "drill",
+          "confidence"
+         ],
+         "additionalProperties": false
+        }
+       }
+      },
+      "required": [
+       "match_summary",
+       "focus_for_next_match",
+       "top_habits",
+       "economy_review",
+       "positives",
+       "rounds"
+      ],
+      "additionalProperties": false
+     },
+     "type": "json_schema",
+     "strict": true
+    },
+    "verbosity": "medium"
+   },
+   "tool_usage": {
+    "image_gen": {
+     "input_tokens": 0,
+     "input_tokens_details": {
+      "image_tokens": 0,
+      "text_tokens": 0
+     },
+     "output_tokens": 0,
+     "total_tokens": 0,
+     "output_tokens_details": {
+      "image_tokens": 0,
+      "text_tokens": 0
+     }
+    },
+    "web_search": {
+     "num_requests": 0
+    }
+   },
+   "top_logprobs": 0,
+   "truncation": "disabled",
+   "usage": {
+    "input_tokens": 2814,
+    "input_tokens_details": {
+     "cache_write_tokens": 2811,
+     "cached_tokens": 0,
+     "cache_write_tokens_details": {
+      "ttl_12h_tokens": 0,
+      "ttl_30m_tokens": 2811
+     }
+    },
+    "output_tokens": 1080,
+    "output_tokens_details": {
+     "reasoning_tokens": 0
+    },
+    "total_tokens": 3894
+   },
+   "billing": {
+    "payer": "developer"
+   },
+   "frequency_penalty": 0.0,
+   "presence_penalty": 0.0,
+   "store": false
+  },
+  {
+   "id": "resp_FIXTURE",
+   "created_at": 1796520477.0,
+   "instructions": "You are a Valorant coach reviewing one of your student's own matches after it ended. The student plays solo queue and wants honest, specific coaching they can act on in their next match.\n\n## What you receive\n- `match`: map, mode, result, the student's agent and stats.\n- `rounds_overview`: one line per round (side, result, economy, kills, damage, how they died). Use it for patterns across the whole match, not just the flagged rounds.\n- `flagged_rounds`: the rounds a rule-based detector scored as worst for the student, with the detector's reasons, the round's kill timeline, everyone's economy, and positions at the moment the student died. Callouts are the nearest named map region to a coordinate, so treat them as approximate.\n- Images: for each flagged round, keyframes from the student's screen at offsets relative to their death (0s = the death, or the round's last kill if they survived). Video alignment can be off by a second or two.\n- `highlights`: rounds that went well.\n- Other players are anonymized as \"Ally <agent>\" / \"Enemy <agent>\"; the student is \"You (<agent>)\".\n\n## How to coach\n- Find the one decision or habit that most changed each flagged round's outcome. Typical categories: positioning and angles, peek timing and dry peeks, spacing for trades, utility usage, rotations and timing, post-plant / retake play, economy, and mechanics.\n- Only call something a mechanical issue (crosshair placement, counter-strafing, spray control) when a frame actually shows it, e.g. the crosshair visibly far from where the enemy appeared. Match data alone can't diagnose aim.\n- The detector's reasons are hints, not verdicts. If the data shows the death was reasonable (for example a planned trade, or a death while doing the team's job), say so and give low priority to it.\n- Prefer recurring patterns over one-offs: if the same mistake shows up in several rounds, that's a top habit.\n- If a frame is unclear, shows a buy menu or a different moment than expected, or contradicts the data, say so and lower your confidence rather than guessing.\n- Give the alternative as something concrete to do next time (\"hold the off-angle from A Site Box until your Sova's drone clears Main\") and a short drill or habit to practice.\n- Economy: judge buys against the team's buy and the next round's money. Reference credit rules: round win 3,000; loss 1,900, then 2,400, then 2,900 for consecutive losses; +300 to each attacker for a spike plant; +200 per kill; credits cap at 9,000.\n- Statistics: use only numbers given to you (the student's data or the benchmarks below). Never invent a statistic. Pro benchmarks come from coordinated teams, so present them as a directional reference, not a rule for solo queue.\n\n## Style\nWrite directly to the student (\"you\"), like a good coach: candid, specific, encouraging where it's earned. Keep each field to 1-3 sentences; `match_summary` 2-4 sentences; 1-3 `top_habits`. Use the 1-based round numbers from the packet. Include one entry in `rounds` per flagged round.\n\n## Benchmarks\nNo benchmark data is loaded. Coach from fundamentals and the student's own data.\n",
+   "metadata": {},
+   "model": "gpt-6-luna",
+   "object": "response",
+   "output": [
+    {
+     "id": "rs_0ef830813560394f016b14ba20367887d29baa4ceb010c21e9",
+     "summary": [],
+     "type": "reasoning",
+     "content": [],
+     "encrypted_content": "ENCRYPTED"
+    },
+    {
+     "id": "msg_0ef830813560394f016b14ba20493887d28eaf8b0257489213",
+     "content": [
+      {
+       "annotations": [],
+       "text": "{\n  \"match_summary\": \"You lost 2\u20135 on Haven Swiftplay after a strong pistol round, with your 7/7/0 and 157 ADR showing you contributed damage but had little impact in the later rounds. The clearest improvement is reducing isolated, untraded deaths: several later-round deaths were untraded, though the packet gives detailed positioning evidence only for R3.\",\n  \"focus_for_next_match\": \"Before taking or re-taking a contested angle, check whether a teammate can trade you and whether you have a clear exit. On attack, avoid taking a solo duel before your team is close enough to follow up.\",\n  \"top_habits\": [\n    {\n      \"habit\": \"Taking fights without immediate trade support\",\n      \"evidence_rounds\": [3, 4, 5, 6, 7],\n      \"fix\": \"For R3, your nearest A-side teammates were roughly 16\u201326m away, not necessarily close enough to trade instantly. Hold a position that lets you disengage, or call for a teammate to swing with you before re-peeking.\",\n      \"drill\": \"In the next match, say \u201chold for trade\u201d before each contested peek; only swing once a teammate confirms they are in position.\"\n    },\n    {\n      \"habit\": \"Attacking without a clear follow-up before contact\",\n      \"evidence_rounds\": [5, 6, 7],\n      \"fix\": \"The later attack deaths were all untraded. Group with a teammate, use Clove utility to support the entry, and take the duel when someone can trade rather than drifting into contact alone.\",\n      \"drill\": \"For three attack rounds, stay within one teammate\u2019s trade range until the first site contact and track whether you can trade their death\u2014or they can trade yours.\"\n    }\n  ],\n  \"economy_review\": \"Your buys broadly matched your team: full buys in R3\u2013R4 and a full buy in R7, with an eco in R5. The R6 Sheriff half-buy alongside a team semi-buy was a reasonable choice; the packet doesn\u2019t establish that your spending caused the loss, and you could full-buy in R7.\",\n  \"positives\": [\n    \"Your R1 Ghost 4K was an excellent start and helped secure the pistol round.\",\n    \"You dealt 120 damage in R3 before dying, so you did contribute damage even though the death was not traded.\"\n  ],\n  \"rounds\": [\n    {\n      \"round\": 3,\n      \"what_happened\": \"You died first on defense at A Site to a Vandal player reported at A Sewer; the death was untraded. Your nearest listed allies were at A Tower, about 16\u201326m away. The keyframes show you beside the large site box, but they don\u2019t clearly establish the exact angle or the full sequence.\",\n      \"key_mistake\": \"You took or held contact without a reliably immediate trade or a clear disengage. The frame near the death also appears to show utility in hand, but timing alignment is uncertain, so I wouldn\u2019t treat that as a definite cause.\",\n      \"why_it_matters\": \"Losing the first defender early gives the attackers space to pressure A; the later timeline shows them planting there.\",\n      \"do_instead\": \"From that box, play a position where you can fall back behind cover after contact, or coordinate with the nearby A-side teammate to swing together. Don\u2019t re-peek the long angle alone.\",\n      \"drill\": \"In your next defensive half, identify one fallback point and one teammate who can trade each site hold before the round starts.\",\n      \"confidence\": \"medium\"\n    },\n    {\n      \"round\": 6,\n      \"what_happened\": \"You died to Enemy Hush on attack with 0 damage recorded, and the death was untraded. The packet provides no positions or keyframes for this round, so the exact duel and decision are unclear.\",\n      \"key_mistake\": \"The outcome suggests you made contact without a trade, but there isn\u2019t enough evidence to say whether that was a solo push, a failed entry, or another situation.\",\n      \"why_it_matters\": \"A death with no damage and no trade gives your team no immediate exchange value, especially against the enemy\u2019s semi-eco.\",\n      \"do_instead\": \"Group with a teammate before taking first contact, and use a Clove smoke or other available utility to help the team cross or pressure the angle. If you were already with the group, focus on staying close enough to trade.\",\n      \"drill\": \"On attack, pause before the first choke and confirm one teammate is close enough to follow your entry before you commit.\",\n      \"confidence\": \"low\"\n    }\n  ]\n}",
+       "type": "output_text",
+       "logprobs": []
+      }
+     ],
+     "role": "assistant",
+     "status": "completed",
+     "type": "message",
+     "phase": "final_answer"
+    }
+   ],
+   "parallel_tool_calls": true,
+   "temperature": 1.0,
+   "tool_choice": "auto",
+   "tools": [],
+   "top_p": 0.98,
+   "background": false,
+   "completed_at": 1796520486.0,
+   "image": {
+    "context_compression": "disabled"
+   },
+   "input_transformations": [],
+   "max_output_tokens": 8000,
+   "prompt_cache_key": "valcoach-e3d0b96fc766216c",
+   "prompt_cache_retention": "24h",
+   "reasoning": {
+    "context": "all_turns",
+    "effort": "low",
+    "mode": "standard"
+   },
+   "service_tier": "default",
+   "status": "completed",
+   "text": {
+    "format": {
+     "name": "coach_report",
+     "schema": {
+      "type": "object",
+      "properties": {
+       "match_summary": {
+        "type": "string"
+       },
+       "focus_for_next_match": {
+        "type": "string"
+       },
+       "top_habits": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "habit": {
+           "type": "string"
+          },
+          "evidence_rounds": {
+           "type": "array",
+           "items": {
+            "type": "integer"
+           }
+          },
+          "fix": {
+           "type": "string"
+          },
+          "drill": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "habit",
+          "evidence_rounds",
+          "fix",
+          "drill"
+         ],
+         "additionalProperties": false
+        }
+       },
+       "economy_review": {
+        "type": "string"
+       },
+       "positives": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "rounds": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "round": {
+           "type": "integer"
+          },
+          "what_happened": {
+           "type": "string"
+          },
+          "key_mistake": {
+           "type": "string"
+          },
+          "why_it_matters": {
+           "type": "string"
+          },
+          "do_instead": {
+           "type": "string"
+          },
+          "drill": {
+           "type": "string"
+          },
+          "confidence": {
+           "type": "string",
+           "enum": [
+            "low",
+            "medium",
+            "high"
+           ]
+          }
+         },
+         "required": [
+          "round",
+          "what_happened",
+          "key_mistake",
+          "why_it_matters",
+          "do_instead",
+          "drill",
+          "confidence"
+         ],
+         "additionalProperties": false
+        }
+       }
+      },
+      "required": [
+       "match_summary",
+       "focus_for_next_match",
+       "top_habits",
+       "economy_review",
+       "positives",
+       "rounds"
+      ],
+      "additionalProperties": false
+     },
+     "type": "json_schema",
+     "strict": true
+    },
+    "verbosity": "medium"
+   },
+   "tool_usage": {
+    "image_gen": {
+     "input_tokens": 0,
+     "input_tokens_details": {
+      "image_tokens": 0,
+      "text_tokens": 0
+     },
+     "output_tokens": 0,
+     "total_tokens": 0,
+     "output_tokens_details": {
+      "image_tokens": 0,
+      "text_tokens": 0
+     }
+    },
+    "web_search": {
+     "num_requests": 0
+    }
+   },
+   "top_logprobs": 0,
+   "truncation": "disabled",
+   "usage": {
+    "input_tokens": 2814,
+    "input_tokens_details": {
+     "cache_write_tokens": 0,
+     "cached_tokens": 2811,
+     "cache_write_tokens_details": {
+      "ttl_12h_tokens": 0,
+      "ttl_30m_tokens": 0
+     }
+    },
+    "output_tokens": 1350,
+    "output_tokens_details": {
+     "reasoning_tokens": 343
+    },
+    "total_tokens": 4164
+   },
+   "billing": {
+    "payer": "developer"
+   },
+   "frequency_penalty": 0.0,
+   "presence_penalty": 0.0,
+   "store": false
+  }
+ ]
+}
