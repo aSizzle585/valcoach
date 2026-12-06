@@ -77,5 +77,7 @@ PRESETS: dict[str, RecorderSettings] = {
     "wgc-1440p60-cq23": RecorderSettings(backend="wgc"),
     "wgc-1080p60-cq23": RecorderSettings(backend="wgc", height=1080),
     "wgc-1080p30-cq28": RecorderSettings(backend="wgc", height=1080, fps=30, cq=28),
+    "wgc-1080p30-cq28-nohud": RecorderSettings(backend="wgc", height=1080, fps=30, cq=28,
+                                               hud_tap=False, hud_archive=False),
 }
 DEFAULT = RecorderSettings()  # provisional until the in-game A/B picks one (MIGRATION.md, Phase 2)
