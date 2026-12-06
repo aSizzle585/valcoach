@@ -15,3 +15,24 @@ __pycache__/
 
 # Documents (backstop: no PDFs in the repo)
 *.pdf
+
+# Raw captures, frames and downloaded match data never go in the repo.
+# The only committed exceptions: tests/answer_key/ (anonymized) and
+# tests/fixtures/masked/ (player names masked). tools/privacy_check.py enforces this.
+*.mkv
+*.mov
+*.avi
+*.webm
+*.npy
+*.npz
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.webp
+!tests/fixtures/masked/**/*.png
+!tests/fixtures/masked/**/*.jpg
+match.json
+meta.json
+recordings/
+testdata/

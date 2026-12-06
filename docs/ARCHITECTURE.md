@@ -9,6 +9,8 @@ ValCoach records your own Valorant matches from the screen and reads the HUD to 
 
 It ships as one Windows `.exe` with ffmpeg inside, so there's nothing else to install. All of its data lives in `%LOCALAPPDATA%\ValCoach`. Everything runs on your PC except the coaching call, which goes to OpenAI or Anthropic using your own API key.
 
+**It should feel invisible:** open the app, then play. No game settings are required ([SETTINGS.md](SETTINGS.md)), and there are no setup chores. The HUD layout, its scale and the minimap mode are detected automatically from the first match. Manual calibration exists only as a fallback if detection fails.
+
 ## 2. Hard rules
 
 | # | Rule | How the design enforces it |
@@ -25,26 +27,28 @@ It ships as one Windows `.exe` with ffmpeg inside, so there's nothing else to in
 ## 3. Overview
 
 ```
-LIVE  (one capture, below-normal priority, nothing on screen)
+LIVE  (minimal work: one capture, below-normal priority, nothing on screen)
 
   screen ──► recorder/  (bundled ffmpeg: ddagrab → NVENC/AMF/QSV)
                │                              │
-               │ 2 s segments                 │ HUD frames at 4 fps (same clock)
+               │ 2 s segments                 │ native-resolution HUD crops at 4 fps (same clock)
                ▼                              ▼
-         buffer/  (~4 min ring)            hud/  ──► one Reading per frame
-               │                              │
+         buffer/  (~4 min ring)            hud/ (live readers only: kill feed, timer, score, portraits)
+               │                              │      + minimap crops saved as-is (no tracking live)
                │ protect = move/copy out      ▼
-               │ of the ring folder        events/ ──► per-second Ticks + Events
+               │ of the ring folder        events/ ──► kills, deaths, round boundaries
                ▼                              │
-         matches/<id>/retained/  ◄──────── clipper/  (each round end: score moments)
+         matches/<id>/retained/  ◄──────── protect segments around each kill, death and round
 
 MATCH ENDS ──────────────────────────────────────────────────────────────────
 
 POST-MATCH  (job queue, suspends if the next match starts)
 
-  clipper.export ──► clips/<id>/clip.mp4 + clip.json + masked keyframes; everything else deleted
-  coach/         ──► report.json   (OpenAI or Anthropic, key from env, every call logged)
-  app/           ──► review UI with mistake markers; push-to-talk conversation
+  hud/minimap  ──► position + facing per frame (register crops against the map image)
+  events/      ──► full per-second timeline (adds positions, economy, combat report)
+  clipper/     ──► score moments → clip.mp4 + clip.json + masked keyframes; unused protected segments deleted
+  coach/       ──► report.json   (OpenAI or Anthropic, key from env, every call logged)
+  app/         ──► review UI with mistake markers; push-to-talk conversation
 ```
 
 The HUD readings and the video come from one capture and share one clock, so v0.1's whole video-alignment step disappears.
@@ -55,7 +59,7 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 |---|---|---|---|
 | `NO_GAME` | VALORANT process not found | a process check every 5 s | post-match jobs, app, voice |
 | `MENUS` | process found, no match HUD | recorder + hud, watching for a match start | post-match jobs, app, voice |
-| `LIVE` | round timer/score HUD appears (agent select too, if detectable, see D3) | recorder, hud, events, clipper scoring/protecting | nothing user-facing: no API calls, speech or export |
+| `LIVE` | round timer/score HUD appears (agent select too, if detectable, see D3) | recorder; live HUD readers (kill feed, timer, score, portraits); saving minimap crops; detecting kills, deaths and round boundaries; protecting segments around them | nothing user-facing: no API calls, speech or export; no minimap tracking, scoring or clip cutting |
 | `POST_MATCH` | final score reached, or the match HUD has been gone for 20 s | (nothing live) | post-match jobs, app, voice |
 
 `require_post_match()` raises `LiveMatchError` in `LIVE`. The post-match queue saves each step's output, checks the gate before every step, and suspends while `LIVE`.
@@ -69,7 +73,7 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 - **Output:** the `segment` muxer writes 2 s MPEG-TS segments with monotonically increasing names (`buffer/seg_<n>.ts`) and a segment list.
 - **Ring:** `ring.py` deletes segments that ended more than `buffer_seconds` ago, default **240 s** (4 min).
 - **Protecting segments:** they are always **moved** (rename, same drive) or **copied** out of the ring folder into `matches/<id>/retained/`, **never hard-linked**. ffmpeg reopens and truncates a segment filename when it reuses it, which would corrupt a hard link. Monotonic names plus move/copy keep a protected file safe whatever ffmpeg does next.
-- **HUD tap:** a second output of the same ffmpeg process sends raw frames over a pipe at 4 fps. That's one capture and one clock: frame n is at n/4 s.
+- **HUD tap:** a second output of the same ffmpeg process sends raw HUD crops over a pipe at 4 fps, **at native resolution and before any scaling or encoding**. That's one capture and one clock: frame n is at n/4 s. HUD reads never come from the downscaled or compressed recording: in Phase 0, 720p frames cut score accuracy from 93% to 68%.
 - **Limits:** `BELOW_NORMAL_PRIORITY_CLASS`, `CREATE_NO_WINDOW`, `-filter_threads 1`. A supervisor restarts ffmpeg on failure and records the gap.
 - **When it runs:** whenever the game process is up.
 - **Disk:** at ~33 Mbps (v0.1's quality) the 4-minute ring holds about 1 GB. The bitrate is configurable.
@@ -90,20 +94,53 @@ The HUD readings and the video come from one capture and share one clock, so v0.
   - Glyph templates are size-normalized.
   - Tests run the same frames natively and downscaled.
   - In S2 the black-bar finder was pixel-exact on 85 frames × 4 layouts, and the readers gave the same results at 1080p and 720p (MIGRATION.md).
-- **Layouts:** `hud/layouts/*.toml` hold region fractions plus the game settings they assume. The first layout is built for your setup: 2560×1440, 16:9.
+- **Automatic layout detection (no calibration step):**
+  - During the first rounds of the first match, `hud/layout_detect.py` finds the game area, then locates the round timer, scores, top-bar portraits and kill-feed slots by their shapes and colours, which fixes the HUD scale.
+  - It also detects the minimap's position, radius, mode and scale (§5.2.1).
+  - The result is cached in `%LOCALAPPDATA%\ValCoach\layout.json` and re-checked at the start of each match.
+  - If detection fails, recording carries on, and the app later asks once for the fallback (click the timer and the minimap on a screenshot).
+  - `hud/layouts/*.toml` hold starting guesses only, as fractions of the game area.
+- **Live vs post-match readers:**
+  - Live readers are only those needed to protect segments: kill feed, timer, score, portraits.
+  - Everything else (minimap tracking, credits, combat report, health, abilities) runs after the match on the saved native-resolution crops.
 - **Readers:**
   - `timer_score`: round timer, spike icon, team scores, and the top-bar portraits. A dead player's portrait **disappears**, leaving a flat slot, so the alive count is the number of textured slots.
-  - `killfeed`: fixed entry slots (they stack from the top at a fixed pitch). Your portrait has a **solid yellow background**: on the left if you got the kill, on the right if you died, and on both sides for a Clove revive. The killer's bar is teal for allies and red for enemies.
+  - `killfeed`: fixed entry slots that stack from the top at a fixed pitch. Your portrait has a **solid yellow background**: on the left if you got the kill, on the right if you died, and on both sides for a Clove revive. The killer's bar is teal for allies and red for enemies.
+    - New entries are detected by **slot logic**: the feed only appends at the bottom and only moves entries up. Each current entry is matched one-to-one to a known entry in the same or next slot within the last 2 s.
+    - So a briefly unreadable entry isn't double-counted (the Phase 0 "false death": a red damage tint turns your yellow portrait orange), and a new entry is counted even when older ones shift or fade at the same moment.
+    - Tint compensation itself is a Phase 3 item.
   - `economy`: your credits (bottom-right, visible during rounds too) and, when the buy menu is open during the buy phase, the team panel with each teammate's credits.
   - `combat_report`: on your death, the "KILLED BY …" recap and combat report, giving damage dealt to and taken from each enemy.
-  - `health`, `abilities` (charges, ult points), `minimap` (position, visible allies/enemies → callout via `gamedata/`).
+  - `health`, `abilities` (charges, ult points).
+  - `minimap`: see §5.2.1.
 - **Techniques:** OpenCV top-hat + template matching and colour/texture tests, with no OCR or ML. S2 measured about 1.7 ms per frame for timer, scores, portraits and kill feed combined.
 - **Masking:** the layout also lists **name areas** (kill feed, team chat, buy-menu team panel, combat report, death recap). They're blacked out on every image that leaves the PC and on committed fixtures.
-- **Frame sources:** `LiveSource` (the recorder tap), `FolderSource`, `VideoSource`.
+- **Frame sources:** `LiveSource` (the recorder tap), `FolderSource`, `VideoSource`. Test fixtures are native-resolution crops. Other resolutions are tested with real native captures; downscaled frames only stand in until those exist, and are labeled as such.
+
+#### 5.2.1 Minimap: every mode, nothing to configure
+
+- **Reference images:** from v0.1's static-asset source. valorant-api.com's map data already holds each map's minimap image (`displayIcon`) and the world↔image transform (`xMultiplier`, `yMultiplier`, `xScalarToAdd`, `yScalarToAdd`); v0.1 cached the data but never downloaded the image. `gamedata/` downloads and caches it. Checked on Haven: 19 of 21 callouts and all 37 of your positions in the answer key land on the map floor.
+- **Mode detection** (first rounds of a match):
+  - Centered: your yellow icon stays at one point.
+  - Rotating or moving: the map floor changes between frames 1 s apart.
+  - Scale: a coarse-to-fine search over zoom levels while initializing from spawn.
+  - On your v0.1 recording it detected rotating + centered.
+- **Live:** only the minimap crops are saved, as native-resolution, near-lossless 4 fps video. No tracking work happens live.
+- **Rotating and/or centered** (post-match, per round):
+  1. Initialize at round start from both spawn callouts, with a full rotation search.
+  2. Track frame to frame with a small local search: ±15° in rotation and a few metres in translation, widening when the match score drops (flicks, spectating).
+  3. Run the same tracker backwards from the end of the round, keep the better match per frame, and smooth positions and angles over the round.
+  4. Matching compares a "map floor" mask of the crop with the reference image at quarter resolution. Coloured pixels (abilities, ally/enemy icons), your centre icon and everything outside the circle are masked out.
+  5. The recovered rotation is your facing; the centre is your position. Ally and enemy icons go through the same transform into map coordinates.
+  6. Tracking pauses while you're dead, because the minimap then follows the teammate you're spectating.
+- **Fixed, non-centered:** the easy case. The map is static, so your icon's position is your position, and its arrow or vision cone gives facing.
+- **Accuracy on the v0.1 Haven recording**, against the answer key at 37 kill moments: position median 0.86 m (86% within 2 m), facing median 4.0° (89% within 20°), with no fitted offset. Ally icons are a weaker first pass (71% within 5 m). About 0.2 s of CPU per frame on one thread, so Phase 3 will parallelize across rounds and skip non-live frames. Details: MIGRATION.md, Phase 0 results.
 
 ### 5.3 events/
 
-- `builder.py` is incremental (live) and runs as a loop for replay. `smoothing.py` debounces values. `rounds.py` is the round state machine.
+- **Live, minimal:** kills, deaths and round boundaries only, which is enough to protect the right segments.
+- **After the match:** the full per-second timeline is built from the saved crops: positions and facing from the minimap tracker, economy, combat report, health and abilities.
+- `builder.py` runs incrementally for the live subset and in batch after the match. `smoothing.py` debounces values. `rounds.py` is the round state machine.
 - **Round clock:** every timer read votes for `round start = t − (100 − value)`. A round is a tight cluster of votes that includes values ≥ 50, which separates it from the buy-phase countdown. In S2 this put all 7 round starts within 0.4–1.1 s of the answer key, even though only 59% of single frames read correctly.
 - **Tick (1 Hz):** `t, round, phase, round_clock, health, my_pos, my_callout, allies_alive, enemies_alive, abilities, ult_points, credits`.
 - **Events:**
@@ -115,13 +152,13 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 
 ### 5.4 clipper/
 
-- **During the round:** when a candidate moment happens, protect the surrounding segments (move/copy out of the ring).
-- **At round end:** score the moments with explainable weighted rules, keep those scoring at least `min_score` (up to `max_per_round`), and release the rest. Retained video is capped by a disk budget (default 3 GB), with the lowest score evicted first.
+- **Live (minimal):** around every kill, death and round boundary, protect the surrounding segments by moving or copying them out of the ring. No scoring happens live. Protected video is capped by a disk budget (default 3 GB); if it's hit, the oldest round-boundary-only protections go first, then kills, keeping your deaths last.
+- **After the match:** run the minimap tracker, then score every moment with explainable weighted rules on the full timeline, keep those scoring at least `min_score` (up to `max_clips`), cut the clips, and **delete every protected segment that didn't make the cut**.
 - **Rules carried over from v0.1:**
   - From the kill feed, alive counts and timer: first death, untraded death, early death, lost advantage.
   - From the HUD credits and combat report: low-damage death, expensive death (spend = credits before the buy minus after), bought alone / saved while team bought (team credits, when the buy panel was open).
   - New ones: died with utility unused, repeated damage without a trade.
-- **After the match:** pick the top `max_clips` moments.
+- **Export:** for the top `max_clips` moments:
   - For each one, concatenate and trim the retained segments with stream copy into `clip.mp4` (from 20 s before the focus to 4 s after), extract masked keyframes, and write `clip.json`.
   - Then delete the retained segments and unused moments.
 
@@ -183,7 +220,7 @@ This fixes v0.1, which billed cached tokens at the full input price. Each `api_c
   - Model text is HTML-escaped.
 - **Screens for the .exe:**
   - a "missing API key" screen: how to set `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`, then restart
-  - first-run setup: monitor, encoder check, HUD layout check from a screenshot, minimap settings advice
+  - no setup steps: the monitor, encoder, HUD layout and minimap mode are detected automatically. The missing-key screen is informational, and recording works without a key.
   - the Riot disclaimer
 - **Voice:**
   - push-to-talk on an in-app key or button
@@ -212,6 +249,7 @@ This fixes v0.1, which billed cached tokens at the full input price. Each `api_c
   bin\ffmpeg.exe                 extracted from the exe on first run
   models\                        voice models, downloaded on first use
   config.toml
+  layout.json                    detected HUD layout, scale and minimap mode (re-checked each match)
   valcoach.db
   buffer\                        live ring of 2 s segments
   matches\<YYYYMMDD-HHMMSS>\
@@ -255,7 +293,8 @@ src/valcoach/
   core/                gate, priority, game, paths, storage, logs, ffmpeg
   gamedata/            valorant-api.com static data
   recorder/            ffmpeg command, process supervisor, ring (prune / protect by move or copy)
-  hud/                 layout (fractions + black bars), sources, readers/, templates/, layouts/*.toml
+  hud/                 layout (fractions + black bars), layout_detect (automatic), sources, readers/, templates/,
+                       minimap/ (mode + scale detection, registration tracker), layouts/*.toml (starting guesses)
   events/              model, smoothing, rounds, builder
   clipper/             moments, scoring, retain, export
   coach/
@@ -270,7 +309,9 @@ tests/
   answer_key/          anonymized Riot match data from v0.1 (ground truth only)
   fixtures/hud/        crops + expected JSON (names blacked out)
   fixtures/readings/   recorded readings + golden timelines
-tools/                 dev-only scripts (answer key, spikes, accuracy harness); never imported by src/
+  fixtures/masked/     the only place images may be committed (player names masked)
+tools/                 dev-only scripts, never imported by src/: answer key, spikes, record_matches (test data),
+                       mask_fixtures, privacy_check (+ install_hooks for the pre-commit hook)
 docs/
 ```
 
@@ -285,14 +326,17 @@ docs/
   - refusal during `LIVE`
   - that keys never appear in logs
 - **Resolution:** every reader test runs native and downscaled, plus black-bar padded frames.
-- **Accuracy harness** (`tools/`): readers and events against `tests/answer_key/`.
+- **Accuracy harness** (`tools/`): readers and events against `tests/answer_key/`. Matches recorded after Phase 0 form a **held-out test set**: templates and thresholds are never built from them.
+- **Privacy guard:** `tests/test_privacy.py` and the pre-commit hook run `tools/privacy_check.py`. It fails if any image is committed outside `tests/fixtures/masked/`, any video at all, any UUID-shaped or 78-character PUUID-shaped string, or any name or id from the local denylist (your Riot ID, other players' names, account and match ids), built from never-committed local sources.
 
 ## 9. Decisions
 
 | # | Topic | Decision / recommendation |
 |---|---|---|
 | D1 | Riot APIs | **Decided:** remove the Riot Client and unofficial match-history code from the app. Keep downloaded matches in `tests/answer_key/` (anonymized) as ground truth. The interfaces stay open for an optional official-API source, which isn't built. |
-| D2 | Game settings | **Decided:** first layout for 2560×1440 16:9, resolution-independent from day one. **Minimap:** your v0.1 recording shows *rotate on* and *keep player centered on*; switching is recommended (MIGRATION.md, Phase 0 results). |
+| D2 | Game settings | **Decided:** no settings required. Every minimap mode is supported, starting with yours (rotate on, centered on), detected automatically. Resolution-independent from day one; first target 2560×1440 16:9. |
+| D7 | Setup | **Decided:** automatic HUD layout, scale and minimap detection from the first match. Manual calibration only as a fallback. First run is: open the app, play. |
+| D8 | Live vs post-match work | **Decided:** live = kills, deaths, round boundaries and protecting segments. Post-match = minimap tracking, scoring, clip cutting, deleting unused protected segments. |
 | D3 | When post-match work starts | Recommendation: at the final score; suspend when the next match's HUD appears. |
 | D4 | App shell | Local web UI served by the exe. |
 | D5 | Voice engines | Local speech-to-text and Windows voices; models downloaded on first use. |
@@ -303,7 +347,8 @@ docs/
 | Risk | Mitigation |
 |---|---|
 | A HUD patch breaks readers | Per-patch fixtures, readers that fail to "unknown", the accuracy harness. |
-| Settings vary between players | Fractions of the game area, black-bar detection, a first-run layout check, calibration. |
+| Settings vary between players | Fractions of the game area, black-bar detection, automatic layout/minimap detection, all minimap modes supported, manual fallback only if detection fails. |
+| The minimap tracker on rotating + centered maps is the hardest reader | It runs post-match only, from spawn initialization with forward/backward tracking. Accuracy is measured against answer keys (Phase 0 results), and the clipper/coach treat low-confidence positions as unknown. |
 | In-game FPS cost | Desktop numbers are small. The in-game A/B is pending. |
 | The unsigned `.exe` triggers SmartScreen / antivirus (PyInstaller onefile is often flagged) | Code signing, release checklist (Phase 8). |
 | Anti-cheat / terms of service | Screen capture only, no game-process interaction, all feedback after the match, Riot disclaimer, Riot Developer Portal registration before release. |

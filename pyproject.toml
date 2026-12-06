@@ -19,7 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "opencv-python-headless>=4.9", "numpy>=1.26", "psutil>=5.9"]  # cv/psutil: HUD tests + tools/
 
 [project.scripts]
 valcoach = "valcoach.__main__:main"

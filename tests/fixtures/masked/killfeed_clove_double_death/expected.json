@@ -1,0 +1,24 @@
+{
+ "source": "v0.1 Haven Swiftplay recording, 639.0-641.75 s, 4 fps, kill-feed region at 472x250 (1080p units), names masked by tools/mask_fixtures.py",
+ "situation": "One death entry of yours is already on screen (killed, then Clove revive). A red damage tint hides your yellow portrait for 3 frames, then a second death entry appears.",
+ "deaths_already_on_screen": 1,
+ "expected_new_deaths": 1,
+ "expected_new_death_frame_range": [
+  7,
+  10
+ ],
+ "me_victim_counts_v0": [
+  1,
+  1,
+  1,
+  1,
+  1,
+  0,
+  0,
+  0,
+  2,
+  2,
+  2,
+  1
+ ]
+}

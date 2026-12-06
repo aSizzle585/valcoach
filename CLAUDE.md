@@ -30,7 +30,12 @@ Target design: `docs/ARCHITECTURE.md`. Phased plan and results so far: `docs/MIG
 ## Working rules
 
 - Ask before deleting any file, module, recording or data folder, at every phase. `docs/MIGRATION.md` marks each planned deletion.
-- Committed test fixtures must not show other players' names. Black out the kill feed and other name areas.
+- Committed test fixtures must not show other players' names; mask them with `tools/mask_fixtures.py`.
+- Images may only be committed under `tests/fixtures/masked/`. `tools/privacy_check.py` (pytest + the pre-commit hook from `tools/install_hooks.py`) must pass before every commit. Never bypass it.
+- No game settings may ever be required; detect the layout and minimap mode instead (`docs/SETTINGS.md`).
+- HUD reads always use native-resolution crops, never a downscaled or compressed recording.
+- Live work stays minimal: kills, deaths and round boundaries, plus protecting segments. Everything else runs after the match.
+- Matches recorded after Phase 0 are a held-out test set: never build templates or thresholds from them.
 - Keep command output small:
   - `pytest -q --tb=short`
   - `ffmpeg -hide_banner -loglevel error`
