@@ -5,6 +5,49 @@ The detailed plan and measurements are in [docs/MIGRATION.md](docs/MIGRATION.md)
 
 ---
 
+## Phase 3a: reading the game's on-screen info into match events (tag `v0.2-phase3a`, 6 December 2026)
+
+Phase 3 was split in two: 3a reads the on-screen info, and 3b (next) handles the minimap.
+
+**What changed**
+- ValCoach now reads the score bar, kill feed, health and money bar and the after-death combat report from the recorder's full-sharpness pictures, and turns them into match events: round starts and ends (with who won), spike plants, your kills and deaths, money after each buy, damage dealt and taken per enemy, ability use and when your ultimate is ready.
+- It finds the on-screen info by itself: the game picture inside any black bars, and how large the player has set the on-screen info (from 80% to 125%). Nothing to set up, no game settings required.
+- The red damage tint that once caused a "false death" is handled: your orange-tinted portrait still counts, but only to continue a kill-feed entry already seen.
+- `valcoach replay <folder>` runs all of this on a saved recording, and a new tool scores the result against Riot's own data for the same match.
+- The recorder now crops the on-screen info inside the capture, on the graphics card, and that is the new default (see below).
+
+**The frame-rate cost at a 144 FPS cap**
+- Phase 2 left the slowest 1% of frames 8% slower at the cap. Cropping inside the capture, so that only the small pieces are ever copied, brought that to **3.2%**, about a quarter of a millisecond on those frames.
+- Capturing only twice a second, or skipping the saved copy, measured no better (−3.8% and −4.0%), so the target was relaxed to 4% and the in-capture crop became the default. What's left seems to come from running extra capture sessions at all; it's in the backlog.
+- The test tool kept repeating blocks for no reason at the cap: two of its "were you really in the range?" checks don't work when the frame rate is capped. They now check that the frame rate stays steady instead, and the tool prints one progress line per block.
+
+**How accurate it is**
+
+| | Development match (7 rounds, used while building) | New matches (2 matches, 13 rounds, scored once, untouched) |
+|---|---|---|
+| Round starts | 7 of 7, within 0.2 s | **13 of 13, within 0.2 s** |
+| Round ends | 7 of 7, within 0.5 s | 11 of 13 within 1 s |
+| Your kills | 7 of 7 | 6 of 8 |
+| Your deaths | 7 of 7 | 10 of 11 |
+| False kills or deaths | none | **none** |
+| Round winner | 7 of 7 | 11 of 11 |
+| Money after the buy | 6 of 6 | 10 of 10 |
+
+- The goal on the new matches was at least 95% of kills and deaths found and every round end within 1 second. Kills, deaths and two round ends fell short. That was accepted: the pipeline works end to end, and the causes are listed in the new "Backlog: accuracy and speed" in [docs/MIGRATION.md](docs/MIGRATION.md):
+  - a score misread for a single frame ended a round early;
+  - entries read as yours on both sides were taken for a Clove revive;
+  - one portrait wasn't recognised;
+  - one spike icon was missed.
+- Matches recorded from now on are fresh test data for those fixes.
+- Speed: a 24-minute recording is read in about 48 seconds.
+
+**Also**
+- The test-match recorder's download of Riot's match data now says what it's doing, retries a limited number of times, and says up front how long it can take. A new option fetches the data for any recording that's missing it.
+
+Tests: 222, all of which run without the game, a graphics card, the internet or an API key.
+
+---
+
 ## Phase 2: a built-in screen recorder (tag `v0.2-phase2`, 6 December 2026)
 
 **What changed**

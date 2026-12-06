@@ -30,6 +30,7 @@ Target design: `docs/ARCHITECTURE.md`. Phased plan and results so far: `docs/MIG
 
 ## Working rules
 
+- Good enough moves on. When a phase works end to end and is efficient enough, record remaining misses and optimizations in MIGRATION.md's Backlog and continue; we optimize after the full pipeline works. Stop only for real blockers or decisions only I can make.
 - Ask before deleting any file, module, recording or data folder, at every phase. `docs/MIGRATION.md` marks each planned deletion.
 - Committed test fixtures must not show other players' names; mask them with `tools/mask_fixtures.py`.
 - Images may only be committed under `tests/fixtures/masked/`. `tools/privacy_check.py` (pytest + the pre-commit hook from `tools/install_hooks.py`) must pass before every commit. Never bypass it.

@@ -1,6 +1,6 @@
 # Migration plan: v0.1 → v0.2
 
-> **Status:** Phases 0 and 1 are done. Phase 1's OpenAI live checks ran (results below); the Anthropic live checks are **pending a key**. **Phase 2 is done.** The default recorder is WGC capture shrunk to 1080p inside the capture, at 30 fps, CQ 28. Uncapped it costs −4.3% median FPS; at the 144 cap there's no median loss. It writes 42 MB/min. Two items carry forward: 1% lows at the cap drop 8% while the HUD tap is on, and the full-match check hasn't been run yet. **Phase 3 is split into 3a (HUD capture cost, layout detection, readers, events, HUD accuracy) and 3b (minimap).** 3a is built. The in-capture HUD crop is the recorder default (−3.2% 1% lows at the 144 cap; target relaxed to 4%, 3a.1). **The 3a exit is not met on the held-out matches** (3a.5): round starts are all within 0.21 s, but kills were 6/8 and deaths 10/11 found (no false events), and 2 of 13 round ends were off. Waiting for your decision on how to proceed.
+> **Status:** Phases 0 and 1 are done. Phase 1's OpenAI live checks ran (results below); the Anthropic live checks are **pending a key**. **Phase 2 is done.** The default recorder is WGC capture shrunk to 1080p inside the capture, at 30 fps, CQ 28. Uncapped it costs −4.3% median FPS; at the 144 cap there's no median loss. It writes 42 MB/min. Of its two carried items, the 1% lows at the cap were settled in Phase 3a; the full-match check hasn't been run yet. **Phase 3 is split into 3a (HUD capture cost, layout detection, readers, events, HUD accuracy) and 3b (minimap).** **Phase 3a is done** (2026-12-06): automatic HUD layout detection, readers on native-resolution crops, events, `valcoach replay` and a HUD accuracy harness. The in-capture HUD crop is the recorder default (−3.2% 1% lows at the 144 cap; target relaxed to 4%). On the first held-out matches round starts were all within 0.21 s, but kills (6/8) and deaths (10/11) missed the 95% exit, with no false events; you accepted that, and the fixes are in the [Backlog](#backlog-accuracy-and-speed). **Next: Phase 3b (minimap).**
 > Target design: [ARCHITECTURE.md](ARCHITECTURE.md). Settings: [SETTINGS.md](SETTINGS.md).
 > Nothing gets deleted without asking at that phase. Every deletion is marked **[ask]**.
 
@@ -353,9 +353,9 @@ Spike `tools/spikes/s3_minimap.py` on the v0.1 Haven recording. The crops are th
 - **Post-match work pauses immediately when a new match starts** and resumes after it ends.
 - **Improve ally icon placement** beyond S3's 71% within 5 m.
 
-**Held-out evaluation (decision 6c), both halves:** templates and thresholds come only from the v0.1 match and from Range sessions (the A/B runs' HUD archives are native 1440p Range footage, which is development data, not a match). The matches recorded with `record_matches.py` (`%LOCALAPPDATA%\ValCoach\testdata\`) are scored once, untouched, as the test set. The first held-out session (2 Swiftplay matches) was recorded and scored on 2026-12-06 (3a.5).
+**Held-out evaluation (decision 6c), both halves:** templates and thresholds come only from the v0.1 match and from Range sessions (the A/B runs' HUD archives are native 1440p Range footage, which is development data, not a match). The matches recorded with `record_matches.py` (`%LOCALAPPDATA%\ValCoach\testdata\`) are scored once, untouched, as the test set. The first held-out session (2 Swiftplay matches) was recorded and scored on 2026-12-06 (3a.5); it is now spent. Matches recorded after it are fresh held-out data.
 
-## Phase 3a: HUD capture cost, layout detection, HUD readers, events
+## Phase 3a: HUD capture cost, layout detection, HUD readers, events (done 2026-12-06; held-out exit partly missed and accepted, see 3a.5)
 
 **Plan, in order:**
 1. **1% lows at the 144 cap** (carried from Phase 2): −8% with the HUD tap and archive on, −0.3% without. **Target: within 2% of the no-recorder baseline** (relaxed to 4% on 2026-12-06, see 3a.1). Build candidates, measure them with `tools/recorder_ab.py`, pick the default from your numbers.
@@ -488,7 +488,7 @@ Neither beats `hudcrop`. So the remaining cost is neither the archive nor the HU
 
 **Tests:** layout and detection, every reader on committed masked crops (1080p v0.1 and native 1440p Range), the kill-feed tint cases, the round machine and builder on synthetic reads, frame sources and `replay` on small synthetic recordings, and the harness's matching and alignment.
 
-### 3a.5: held-out scoring and the 3a exit (2026-12-06: not met)
+### 3a.5: held-out scoring and the 3a exit (2026-12-06: partly missed, accepted)
 
 **Held-out session** `testdata61206-173224`: one 24-minute recording holding 2 Swiftplay matches (13 rounds), native 1440p HUD archive. The match data was downloaded afterwards with `record_matches.py --fetch-missing` (the download at the end of recording had hung; see below). Scored once with `tools/hud_accuracy.py heldout`: 5866 frames in 48 s, each match on its own time window.
 
@@ -511,7 +511,10 @@ Precision was 100% for kills and deaths (no false events); every miss is a misse
 4. **A post-plant elimination ended 2.1 s early:** the HUD score flips at 1321.5 s, 1.2 s before Riot's recorded end, and the clock is hidden after the plant, so the midpoint falls earlier still.
 5. **One missed plant** (1190.4 s): the spike icon was never detected, and the clock box read "6" instead.
 
-**The test-set problem.** These matches were scored once, untouched, as decision 6c requires. Any fix aimed at the five misses above is shaped by them, so a re-score on the same matches would no longer be a clean test. A clean re-check needs new held-out matches. 3a stays open until you decide how to proceed.
+**Decision (2026-12-06, yours): 3a is accepted as is.** It works end to end, and the misses are recorded rather than fixed now:
+- **Exits missed:** round ends (2 of 13 outside ±1 s), your kills (75% recall against ≥95%), your deaths (91% recall against ≥95%). Met: round starts (13/13 within 0.21 s), the 144-cap 1% low target (4%), and precision for kills and deaths (100%).
+- The fixes for the misses above are in the [Backlog](#backlog-accuracy-and-speed).
+- This session is now spent as a test set: the fixes are shaped by its misses. **Matches recorded from now on are fresh held-out data**, and the backlog fixes are re-scored on those later.
 
 **`record_matches.py` match-data download (fixed).** It now prints every step (connecting, listing your matches, each download), gives each request a 20 s timeout and 3 attempts with 5 s and 15 s waits (Riot's rate-limit wait capped at 60 s), checks again if Riot hasn't listed a just-finished match yet, and says up front how long it can take (usually 10–30 s, at most about 10 minutes). Ctrl+C during the download says how to resume. `--fetch-missing` downloads for every session that has none yet. The v0.1 client it replaces could wait silently: on a 429 it slept up to 120 s, up to 3 times, without a word. The hang couldn't be reproduced: the rerun took seconds.
 
@@ -573,6 +576,20 @@ Precision was 100% for kills and deaths (no false events); every miss is a misse
   - Confirm `%LOCALAPPDATA%\ValCoach` is the only place written.
   - Confirm the uninstall/cleanup notes.
   - Tag `v0.2.0`.
+
+## Backlog: accuracy and speed
+
+Known misses and optimizations from finished phases. Per CLAUDE.md, "good enough moves on": a phase that works end to end is closed, and these wait until the full pipeline works. Fixes come from how the HUD works and are checked on development data (the v0.1 match, Range footage); they're scored on held-out matches recorded **after** 2026-12-06 (the first session's misses shaped this list).
+
+**From Phase 3a's held-out scoring** (3a.5):
+1. **A round ends only when the score change holds.** Require the new score on several consecutive reads (not one) before ending a round on a score change. A one-frame misread (`1-0` for one frame) ended a round 38 s early and hid the real end.
+2. **Fix the revive rule.** Today an entry read as yours on both sides counts as a Clove revive, so it's neither a kill nor a death. Two real events were cancelled that way (one kill, one death) when the other side's portrait was taken for your yellow one. Resolve it with the top bar's alive counts (enemies dropping = your kill, allies dropping = your death) and the revive's own sequence, so a real kill or death is never cancelled as a revive.
+3. **The unrecognised portrait.** One kill entry where your portrait wasn't recognised on either side; find out why (agent, brightness, size at native 1440p) on development footage.
+4. **The missed plant.** One plant where the spike icon was never detected and the clock box read "6"; check the spike test on native 1440p development frames.
+5. **Post-plant round ends** come up to 2.1 s early (the clock is hidden after a plant, so the end's midpoint has less to go on); check against more held-out rounds before changing anything, since part of it may be Riot's timing.
+
+**From Phase 3a's A/B** (3a.1):
+6. **The last 3% of 1% lows at the 144 cap.** Neither 2 fps nor tap-only helped, which points at the extra WGC capture sessions themselves. A single capture for all HUD regions (cropped on the GPU into several outputs) may recover it.
 
 ## Deletion checklist
 
