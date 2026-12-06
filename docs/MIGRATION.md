@@ -1,6 +1,6 @@
 # Migration plan: v0.1 → v0.2
 
-> **Status:** Phases 0 and 1 are done. Phase 1's OpenAI live checks ran (results below); the Anthropic live checks are **pending a key**. **Phase 2 is built and tested offline; its in-game A/B (uncapped and 144-cap) and the full-match check are waiting for your runs**, and the default settings are picked from them.
+> **Status:** Phases 0 and 1 are done. Phase 1's OpenAI live checks ran (results below); the Anthropic live checks are **pending a key**. **Phase 2 is done.** The default recorder is WGC capture shrunk to 1080p inside the capture, at 30 fps, CQ 28. Uncapped it costs −4.3% median FPS; at the 144 cap there's no median loss. It writes 42 MB/min. Two items carry forward: 1% lows at the cap drop 8% while the HUD tap is on (Phase 3 starts by fixing this), and the full-match check hasn't been run yet. Phase 3 is next.
 > Target design: [ARCHITECTURE.md](ARCHITECTURE.md). Settings: [SETTINGS.md](SETTINGS.md).
 > Nothing gets deleted without asking at that phase. Every deletion is marked **[ask]**.
 
@@ -253,7 +253,7 @@ Spike `tools/spikes/s3_minimap.py` on the v0.1 Haven recording. The crops are th
 - [x] Fake-client tests for both providers check request shape, usage normalization and cost math with each provider's field semantics, that no key appears in logs, and the `LIVE` refusal.
 - [x] A real v0.1 post-game run on OpenAI writes an `api_calls` row with sensible cached and uncached numbers (above).
 
-## Phase 2: recorder/
+## Phase 2: recorder/ (done 2026-12-06; two open items carried forward, see the end of this section)
 
 **Requirements from the S1 A/B (24% median FPS loss uncapped):**
 1. **Find where the uncapped FPS loss comes from and cut it.** Try, and compare:
@@ -281,16 +281,15 @@ Spike `tools/spikes/s3_minimap.py` on the v0.1 Haven recording. The crops are th
   - `tap.py`: the HUD tap reader. It never blocks ffmpeg: it drops the oldest frame if nobody consumes, and a failing consumer can't stop it.
   - `export.py`: stream-copy concat of protected segments into an mp4, starting on the keyframe at or before t0; refuses while `LIVE`.
 - **One clock:** the HUD tap's frame n is the source frame at exactly n/4 s (`fps=4:round=up`; the default rounding gave frame n the image from up to 0.12 s later). Segment times and tap times map onto `time.monotonic()` through one offset per ffmpeg run: the smallest "arrival − run time" seen so far. At start-up the encoder initializes after the first frame is stamped, so early events arrive ~0.2 s late; the estimate settles within a few seconds. A test checks that video segment k starts at the same instant as tap frame 4k.
-- **Tests (offline, 158 in all):** ring logic on plain files (`test_recorder_ring.py`); command builder, encoder order, tap packing (`test_recorder_command.py`); the real recorder on synthetic video with libx264, whose pattern encodes (x, y, frame number) in each pixel, so crop positions and tap timing are checked exactly: pruning on time, protect = move with `st_nlink == 1` surviving a rewrite of the old name, restart gap, run-time encoder fallback, archive streams, export and the `LIVE` refusal (`test_recorder_media.py`); `core/` (`test_core_runtime.py`); the A/B tool's analysis (`test_recorder_ab_tool.py`).
+- **Tests (offline, 163 in all at the end of the phase):** ring logic on plain files (`test_recorder_ring.py`); command builder, encoder order, tap packing (`test_recorder_command.py`); the real recorder on synthetic video with libx264, whose pattern encodes (x, y, frame number) in each pixel, so crop positions and tap timing are checked exactly: pruning on time, protect = move with `st_nlink == 1` surviving a rewrite of the old name, restart gap, run-time encoder fallback, archive streams, export and the `LIVE` refusal (`test_recorder_media.py`); `core/` (`test_core_runtime.py`); the A/B tool's analysis (`test_recorder_ab_tool.py`).
 
 **Findings so far (before the in-game runs):**
 - **The S1 A/B had a confound.** Its FPS probe was itself a DDA capture, running in the "off" phase too. The new A/B uses **PresentMon 2.6.1** instead (Intel's signed console exe, downloaded with your OK to `%LOCALAPPDATA%\ValCoach\dev\tools\presentmon\`; dev-only). It traces OS events, needs no screen probe and no admin rights for your game, and reports present mode, display latency and GPU/CPU busy time per frame. Its frames are matched to phases on the QPC clock: its local-time stamps were 5 h off from Python's under the Git Bash `TZ` setting.
 - **GPU downscaling:** this ffmpeg (9.1, gyan full) has **no working GPU scaler for DDA frames**. `scale_d3d11` fails to create its output texture (`E_INVALIDARG`) even for uploaded NV12, CUDA can't be derived from D3D11, and NVENC won't take D3D12 frames. **WGC (`gfxcapture`) can scale inside the capture.** So the 1080p presets are WGC, with a second native WGC capture at 4 fps for the HUD (two sessions in one process work). A crop on GPU frames is silently ignored, so HUD crops come after one 4 fps download, as in S1.
 - **First numbers, in the menus** (~990 FPS, one round, 7 s windows, so only indicative): DDA 1440p60 −28% to −33% median FPS, display latency 0.9 → 1.5 ms. WGC 1440p60 −19%, 1.2 ms. WGC 1080p30 CQ 28 −0.7%, latency unchanged. **The present mode stayed "Hardware: Independent Flip" in every case**, so capture doesn't force composition, at least in the menus. NVENC load: DDA 1440p60 52%, WGC 1440p60 25%.
 
-**In-game A/B (`tools/recorder_ab.py`, waiting for your two runs):**
-- In the Range, fullscreen and focused, standing still: `.venv\Scripts\python tools\recorder_ab.py --label uncapped`, then again at your 144 cap with `--label cap144`. About 14 minutes each; it prints only at the start and the end, and writes `ab_result.txt` to paste back.
-- 8 presets × 2 rounds (the second in reverse order), 30 s each (the first 7 s not measured), with "off" phases between every pair. Each preset is compared with the off phases right before and after it:
+**In-game A/B (`tools/recorder_ab.py`):**
+- Run in the Range, fullscreen, standing still, once uncapped and once at your 144 cap. Each preset runs 30 s (the first 7 s aren't measured) and is compared with the "off" phases right before and after it. There are 2 rounds; the second runs the presets in reverse order.
 
   | Preset | Isolates |
   |---|---|
@@ -301,9 +300,50 @@ Spike `tools/spikes/s3_minimap.py` on the v0.1 Haven recording. The crops are th
   | `wgc-1440p60-cq23` | DDA vs WGC at the same settings |
   | `wgc-1080p60-cq23` | GPU downscale before encoding |
   | `wgc-1080p30-cq28` | all three savings together |
-- Full-match check (exit item): `.venv\Scripts\python tools\recorder_ab.py --match` during one real match → `match_result.txt` (pruning lag, ring size, gaps, tap rate, a protect + export check).
+  | `wgc-1080p30-cq28-nohud` | the HUD tap + archive on the chosen default |
+- **AFK kicks.** The Range kicks you after ~180 s idle, which contaminated the first two runs: some phases ran in menus or loading screens. The tool now:
+  - runs in blocks of about 2 minutes (off, A, B, off), with one beep between blocks meaning "press jump" (it resets the timer without moving the view);
+  - after every phase, checks for a kick three ways:
+    1. a screenshot must show the in-game HUD (gradient correlation of the top bar and the health/ammo/credits boxes with a reference taken at the start; in the Range 0.65–1.0, menus/loading ≤ 0.07, pause menu 0.32);
+    2. every HUD frame the phase archived must show it too;
+    3. PresentMon must show no menu/loading signature (display latency ≈ GPU busy) and no scene change (GPU busy varying by more than 1.35× within the window);
+  - on a failed check, discards the whole block, beeps three times, waits for you to come back, and repeats it.
+- `--reanalyze <run>` applies the same checks to an old run. It found 6 bad phases in each first run, the same ones a manual check found.
+- PresentMon locks its output file while it records, so the tool reads its CSV from stdout and saves a copy for later re-analysis. `--dry-run` exercises the whole path outside the Range.
+
+**Results** (runs `20261205-212038`/`-214014` cleaned, and the reruns `20261206-000345`/`-001227` with 0 phases discarded; `%LOCALAPPDATA%\ValCoach\dev\ab\`). Uncapped: about 800–870 FPS with nothing running. At the cap: 144 FPS, 1% low about 131.
+
+| Preset | Uncapped median FPS | Uncapped 1% low | 144 cap: median / 1% low | Video + HUD MB/min |
+|---|---|---|---|---|
+| `dda-1440p60-cq23` | −15.5% | −20.5% | 0.0% / −3.3% | 55 + 30 |
+| `dda-capture-only` | −12.2% | −14.1% | −0.1% / −0.3% | – |
+| `wgc-capture-only` | −9.2% (1 round) | −8.1% | −0.1% / +0.6% | – |
+| `dda-1440p30-cq28` | −13.8% (1 round) | −20.7% | +0.1% / −3.6% (1 round) | 29 + 30 |
+| `wgc-1440p60-cq23` | −11.6% | −17.4% | +0.2% / −4.3% | 55 + 30 |
+| `wgc-1080p60-cq23` | −7.0%; rerun −4.0% | −12.0%; −7.2% | +0.2% / −7.3% | 23 + 30 |
+| **`wgc-1080p30-cq28`** | **−5.7%; rerun −4.3%** | −11.3%; −8.9% | **+0.1% / −8.1%** | **12.5 + 30** |
+| `wgc-1080p30-cq28-nohud` | −6.9% (rerun) | −7.8% | +0.1% / −0.3% | 14 + 0 |
+
+- **Where the S1 loss came from:** grabbing full 1440p frames at 60 fps. Capture alone costs 9–12% uncapped; encoding adds 3–4%. Shrinking frames to 1080p inside WGC before anything copies them removes most of it.
+- **Present mode** was "Hardware: Independent Flip" in every phase of all four runs. Display latency was unchanged by capture. At the cap it fell with encoding (2.3 → 0.9 ms in one run), because the GPU stays clocked up.
+- **The HUD archive** writes 30 MB/min, more than the 1080p30 video itself. Total writes: 42 MB/min, against 327 for S1.
+- 30 vs 60 fps is within noise for FPS. 30 fps halves the video bytes.
+
+**Decision: the default is `wgc-1080p30-cq28`** (`recorder/settings.py` `DEFAULT`; `config.example.toml` updated).
+- Uncapped: −4.3% / −5.7% median FPS (target < 10%).
+- 144 cap: no change in median FPS.
+- Disk: 42 MB/min (target well below 327).
+
+**Open items carried forward:**
+1. **1% lows at the 144 cap: −8% with the HUD tap + archive on** (131 → 121 FPS; the worst 1% of frames take 8.2 ms instead of 7.6). Without the HUD it's −0.3%. On the native-resolution presets, where the HUD comes from the main capture, it's −3 to −4%. The cost is the second full-resolution WGC session at 4 fps plus the full-frame download. Median FPS is unaffected, so the target "no measurable FPS loss at a 144 cap" holds for median FPS but not yet for 1% lows. **Phase 3 starts by fixing this**, measured with the A/B:
+   - crop inside the capture (`gfxcapture` `crop_*`, one capture per band or the top/bottom bands only);
+   - archive fewer regions, or at 2 fps;
+   - a 4 fps DDA source for the HUD.
+2. **The full-match check (`--match`) hasn't been run yet.** It is the exit item for on-time pruning over a real match. Run it before Phase 4 wires the recorder into live play: `.venv\Scripts\python tools\recorder_ab.py --match`.
 
 ## Phase 3: hud/ + events/, offline
+
+**Carried from Phase 2 (do first):** bring the HUD tap's 1% low cost at the 144 cap (−8%) down to the no-HUD level. Measure each option with `tools/recorder_ab.py` before the readers depend on the crop layout.
 
 **Requirements added after the Phase 0 results:**
 - **Minimap tracking runs only on windows around protected moments**, not the whole match.
@@ -328,6 +368,18 @@ Spike `tools/spikes/s3_minimap.py` on the v0.1 Haven recording. The crops are th
 - **After the match:** minimap tracking → full timeline → scoring (including the economy/damage rules from credits and the combat report) → clip export (`clip.mp4`, `clip.json`, masked keyframes) → **delete protected segments that didn't make the cut**. The `get_frames` tool is fed from the kept segments.
 - Orchestrator and post-match queue (suspends when `LIVE`).
 - **[ask]** Delete `watcher.py`, `pipeline.py`, `capture/obs.py`, `sources.py`, `riot/local.py`, `riot/remote.py`, the alignment code in `sessions.py`/`analysis/timeline.py`, their tests, and `obsws-python`.
+
+## Phase 4.5: Coaching quality
+
+- **Test set:** about 15 of your real rounds, each with the actual mistake labeled by you (what went wrong and when).
+- **Knowledge base** in `data/kb/`: fundamentals, plus the maps and agents you play.
+- **Scoring:** for each test round, the coach is scored on three things:
+  - it finds the labeled mistake;
+  - it cites the right timestamp;
+  - it gives an actionable fix.
+- **Iteration:** iterate on prompts using the cheap model and recorded fixtures. Use the full coaching model only for final checks, within the API budget.
+- **Feedback signal:** a "this advice was wrong" signal that feeds the scoring rules.
+- **Exit:** the coach finds the labeled mistake in at least 2 of 3 test rounds.
 
 ## Phase 5: app/ review UI
 

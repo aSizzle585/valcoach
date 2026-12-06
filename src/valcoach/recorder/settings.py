@@ -80,4 +80,8 @@ PRESETS: dict[str, RecorderSettings] = {
     "wgc-1080p30-cq28-nohud": RecorderSettings(backend="wgc", height=1080, fps=30, cq=28,
                                                hud_tap=False, hud_archive=False),
 }
-DEFAULT = RecorderSettings()  # provisional until the in-game A/B picks one (MIGRATION.md, Phase 2)
+# Picked by the in-game A/B (MIGRATION.md, Phase 2 results, 2026-12-06): WGC downscaling to 1080p inside the
+# capture, 30 fps, CQ 28. Uncapped -4.3% median FPS (DDA at 1440p60: -15.5%), median unchanged at a 144 cap,
+# present mode unchanged, 12.5 MB/min video + 30 MB/min HUD archive. 60 fps measured the same but writes
+# twice the video.
+DEFAULT = PRESETS["wgc-1080p30-cq28"]

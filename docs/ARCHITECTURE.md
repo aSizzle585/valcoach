@@ -71,7 +71,8 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 - **Capture:** one bundled-ffmpeg subprocess capturing the monitor that shows VALORANT, with one of two OS screen-capture APIs (never a window, so nothing touches the game process):
   - `dda`: Desktop Duplication (`ddagrab`). Native resolution only: this ffmpeg has no working GPU scaler for its frames.
   - `wgc`: Windows Graphics Capture (`gfxcapture`), which can downscale inside the capture on the GPU. When it does, a second native-resolution WGC capture at 4 fps feeds the HUD.
-  - Which one is the default, and at what resolution, frame rate and quality, is decided by the in-game A/B (MIGRATION.md, Phase 2).
+  - **Default: `wgc`, downscaled to 1080p inside the capture, 30 fps, CQ 28**, picked by the in-game A/B (MIGRATION.md, Phase 2 results). Most of the old FPS loss came from grabbing full-resolution frames. Shrinking them inside WGC before anything copies them cuts the uncapped loss from −15.5% (DDA 1440p60) to about −5%. At a 144 cap, median FPS doesn't change. The present mode stays Hardware: Independent Flip.
+  - Known cost: the second, native-resolution HUD capture lowers 1% lows at a 144 cap by about 8%. Phase 3 measures alternatives (in-capture crops, fewer archived regions or a lower archive rate, a DDA HUD source).
 - **Encode:** chosen by really encoding a few test frames with each, in this order: `h264_nvenc`, `h264_amf`, `h264_qsv`, then `libx264` (CPU, capped at 1080p30 and 2 threads). If ffmpeg dies at start-up with one, the next is tried. There's a keyframe every second.
 - **Output:** the `segment` muxer writes 2 s MPEG-TS segments with monotonically increasing names (`buffer/video/seg_<n>.ts`, the counter persists across restarts) and a CSV list that ffmpeg appends to as each segment completes.
 - **Ring:** `ring.py` deletes complete segments that ended more than `buffer_seconds` before the newest, default **240 s** (4 min). It never touches the segment being written, or one that a pending protection still wants.
@@ -80,7 +81,7 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 - **HUD archive:** a third output saves all four native crops (top bar, kill feed, minimap, bottom bar) near-lossless at 4 fps in 60 s MKV segments (`buffer/hud/`), one titled stream per region, for the post-match readers.
 - **Limits:** `BELOW_NORMAL_PRIORITY_CLASS`, `CREATE_NO_WINDOW`, `-filter_threads 1 -filter_complex_threads 1`. A supervisor restarts ffmpeg on failure (with back-off) and records the gap; stopping sends `q` so the last segment is finalized.
 - **When it runs:** whenever the game process is up.
-- **Disk:** at ~33 Mbps (v0.1's quality) the 4-minute ring holds about 1 GB. The bitrate is configurable.
+- **Disk:** with the default the recorder writes about 42 MB/min: 12.5 for the video and 30 for the HUD archive (S1 and v0.1 wrote 250–330 MB/min). The 4-minute ring holds about 50 MB of video. The quality is configurable.
 - **Spike S1 (Phase 0) measured,** at 2560×1440, 60 fps, desktop:
   - ffmpeg used 0.6% of total CPU (p95 2.3%), including a full-frame 4 fps tap
   - NVENC encoder load was 21%
@@ -88,7 +89,7 @@ The HUD readings and the video come from one capture and share one clock, so v0.
   - segments were exactly 2.000 s
   - the HUD tap ran at 4.0008 fps with 12 ms drift over 60 s
 
-  The in-game uncapped A/B then measured a 24% median FPS loss, which Phase 2 is cutting (MIGRATION.md).
+  The in-game uncapped A/B then measured a 24% median FPS loss. Phase 2's default cuts it to about 5% (MIGRATION.md).
 
 ### 5.2 hud/
 
@@ -354,7 +355,7 @@ docs/
 | A HUD patch breaks readers | Per-patch fixtures, readers that fail to "unknown", the accuracy harness. |
 | Settings vary between players | Fractions of the game area, black-bar detection, automatic layout/minimap detection, all minimap modes supported, manual fallback only if detection fails. |
 | The minimap tracker on rotating + centered maps is the hardest reader | It runs post-match only, from spawn initialization with forward/backward tracking. Accuracy is measured against answer keys (Phase 0 results), and the clipper/coach treat low-confidence positions as unknown. |
-| In-game FPS cost | S1 measured −24% uncapped. Phase 2's A/B, measured with PresentMon, compares capture APIs, resolution, frame rate and quality and picks the default from that. |
+| In-game FPS cost | S1 measured −24% uncapped. Phase 2's A/B (PresentMon) picked WGC 1080p30 CQ 28: about −5% uncapped and no median loss at a 144 cap. 1% lows at the cap still drop about 8% from the native HUD capture, which Phase 3 addresses with the same A/B tool. |
 | The unsigned `.exe` triggers SmartScreen / antivirus (PyInstaller onefile is often flagged) | Code signing, release checklist (Phase 8). |
 | Anti-cheat / terms of service | Screen capture only, no game-process interaction, all feedback after the match, Riot disclaimer, Riot Developer Portal registration before release. |
 | Provider drift (prices, caching rules, image costs) | `pricing.py` and the provider adapters are the only places that know; recheck the docs on each release. |
