@@ -1,0 +1,91 @@
+{
+ "source": "v0.1 Haven Swiftplay recording (OBS 1080p, development match). Capture-region crops at 1080p ('top' 1140x110, 'bottom' 1920x140 with team chat blacked out) and the combat report at its reference size with names and the recap card blacked out by tools/mask_fixtures.py. Values checked by eye.",
+ "top": {
+  "100": {
+   "spike": true,
+   "score": [
+    0,
+    0
+   ],
+   "alive": [
+    1,
+    1
+   ]
+  },
+  "180": {
+   "timer_s": 68,
+   "score": [
+    1,
+    0
+   ],
+   "alive": [
+    4,
+    4
+   ]
+  },
+  "209": {
+   "timer_s": 6,
+   "score": [
+    2,
+    0
+   ],
+   "alive": [
+    4,
+    0
+   ]
+  },
+  "340": {
+   "timer_s": 88,
+   "score": [
+    2,
+    1
+   ],
+   "alive": [
+    5,
+    5
+   ]
+  },
+  "440": {
+   "score": [
+    2,
+    2
+   ],
+   "alive": [
+    3,
+    4
+   ]
+  }
+ },
+ "combat": {
+  "269": {
+   "dealt": [
+    0,
+    120,
+    0
+   ],
+   "taken": [
+    160,
+    80,
+    200
+   ]
+  },
+  "470": {
+   "dealt": [
+    64,
+    90
+   ],
+   "taken": [
+    153,
+    0
+   ]
+  }
+ },
+ "bottom": {
+  "262": {
+   "health": 100,
+   "credits": 1750,
+   "ult_points": 0,
+   "ult_max": 8
+  }
+ }
+}

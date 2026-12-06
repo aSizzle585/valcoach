@@ -36,7 +36,7 @@ def _asset_names() -> dict[str, str]:
     return names
 
 
-def anonymize(match_dir: Path, name: str) -> Path:
+def anonymize(match_dir: Path, name: str, out_dir: Path | None = None) -> Path:
     raw = json.loads((match_dir / "match.json").read_text(encoding="utf-8"))
     me = json.loads((match_dir / "meta.json").read_text(encoding="utf-8"))["puuid"]
     md = MatchDetails.model_validate(raw)
@@ -60,7 +60,7 @@ def anonymize(match_dir: Path, name: str) -> Path:
     text = UUID.sub(token, text)
     out = json.loads(text)
     out["_me"] = "me"
-    dst = ROOT / "tests" / "answer_key" / f"{name}.json"
+    dst = (out_dir or ROOT / "tests" / "answer_key") / f"{name}.json"
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(json.dumps(out, separators=(",", ":")), encoding="utf-8")
     written = dst.read_text(encoding="utf-8")

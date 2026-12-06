@@ -1,0 +1,20 @@
+{
+ "source": "The Range, native 2560x1440, from the Phase 3a A/B run's HUD archive (WGC in-capture crops, NVENC near-lossless). Development data, not a match. Team chat blacked out. Values checked by eye.",
+ "screen": [
+  2560,
+  1440
+ ],
+ "top": {
+  "score": [
+   0,
+   0
+  ]
+ },
+ "bottom": {
+  "health": 100,
+  "ammo": 12,
+  "credits": 12000,
+  "ult_points": 7,
+  "ult_max": 7
+ }
+}

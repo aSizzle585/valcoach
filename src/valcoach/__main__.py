@@ -5,6 +5,7 @@
   python -m valcoach analyze [MATCH_ID]     analyze a match (default: latest)
   python -m valcoach report [MATCH_ID]      re-render the HTML report
   python -m valcoach import-benchmarks F..  load pro economy CSVs
+  python -m valcoach replay PATH            HUD readers + events on a saved recording (offline)
 """
 
 from __future__ import annotations
@@ -47,7 +48,20 @@ def main(argv: list[str] | None = None) -> int:
     ib.add_argument("files", nargs="+", type=Path)
     ib.add_argument("--min-rounds", type=int, default=30)
 
+    rpl = sub.add_parser("replay", help="read the HUD and build events from a saved recording (offline)")
+    rpl.add_argument("path", type=Path, help="record_matches session folder, HUD archive folder, or a video")
+    rpl.add_argument("--out", type=Path, help="output folder (default: the replays folder under %%LOCALAPPDATA%%/ValCoach)")
+
     args = ap.parse_args(argv)
+    if args.cmd == "replay":
+        import json
+
+        from .core import paths
+        from .events.replay import replay
+
+        out = args.out or paths.replays_dir() / (args.path.stem if args.path.is_file() else args.path.name)
+        print(json.dumps(replay(args.path, out), indent=1))
+        return 0
     cfg = load_config(args.config)
     con = Console()
 

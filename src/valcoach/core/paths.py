@@ -57,3 +57,13 @@ def cache_dir(create: bool = True) -> Path:
 def dev_dir(create: bool = True) -> Path:
     """Dev-only tools and measurements (PresentMon, A/B results). Never used by the shipped app."""
     return _dir("dev", create=create)
+
+
+def layout_file() -> Path:
+    """The detected HUD layout, re-checked at the start of each match (hud/layout_detect.py)."""
+    return root() / "layout.json"
+
+
+def replays_dir(create: bool = True) -> Path:
+    """Output of `valcoach replay`."""
+    return _dir("replays", create=create)

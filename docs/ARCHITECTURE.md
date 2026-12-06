@@ -93,18 +93,18 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 
 ### 5.2 hud/
 
-- **Interface:** `read(frame, layout, templates) -> Reading`. Readers are pure functions with a confidence per field.
+- **Interface:** `read(view) -> dataclass`. A `View` holds the native-resolution capture crops of one moment, their screen origins and the `Layout`; `view.native(element)` cuts one HUD element at native size and `view.ref(element)` resizes it to reference size. Readers are pure functions.
 - **Resolution independence from day one:**
-  - `game_area(frame)` finds the 16:9 picture inside any black bars (16:10 letterbox, 21:9/32:9 pillarbox), and every region is stored as a **fraction of that game area**.
-  - Glyph templates are size-normalized.
+  - `game_area(frame)` finds the 16:9 picture inside any black bars (16:10 letterbox, 21:9/32:9 pillarbox).
+  - Every HUD element is a box in **reference pixels** (the 16:9 game area at 1920×1080) with an anchor (top-centre, top-right, bottom-right, …). `Layout` maps it to the screen through the game area and the **HUD scale**, which grows or shrinks each element around its anchor. The boxes live in `hud/layout.py`.
+  - Glyph templates are size-normalized and ship as package data (`hud/templates/*.json`).
   - Tests run the same frames natively and downscaled.
   - In S2 the black-bar finder was pixel-exact on 85 frames × 4 layouts, and the readers gave the same results at 1080p and 720p (MIGRATION.md).
 - **Automatic layout detection (no calibration step):**
-  - During the first rounds of the first match, `hud/layout_detect.py` finds the game area, then locates the round timer, scores, top-bar portraits and kill-feed slots by their shapes and colours, which fixes the HUD scale.
-  - It also detects the minimap's position, radius, mode and scale (§5.2.1).
-  - The result is cached in `%LOCALAPPDATA%\ValCoach\layout.json` and re-checked at the start of each match.
-  - If detection fails, recording carries on, and the app later asks once for the fallback (click the timer and the minimap on a screenshot).
-  - `hud/layouts/*.toml` hold starting guesses only, as fractions of the game area.
+  - `hud/layout_detect.py` finds the game area, then the HUD scale: a coarse-to-fine search (0.80–1.25) correlating the top bar's gradient image with a template built from development frames (`templates/topbar.json`). Built in Phase 3a.
+  - It will also detect the minimap's position, radius, mode and scale (§5.2.1, Phase 3b).
+  - `ensure()` caches the result in `%LOCALAPPDATA%\ValCoach\layout.json` and re-checks it against each new match's frames (`verify`).
+  - If detection fails, the default layout for the screen is used and recording carries on; the app later asks once for the fallback (click the timer and the minimap on a screenshot).
 - **Live vs post-match readers:**
   - Live readers are only those needed to protect segments: kill feed, timer, score, portraits.
   - Everything else (minimap tracking, credits, combat report, health, abilities) runs after the match on the saved native-resolution crops.
@@ -113,14 +113,13 @@ The HUD readings and the video come from one capture and share one clock, so v0.
   - `killfeed`: fixed entry slots that stack from the top at a fixed pitch. Your portrait has a **solid yellow background**: on the left if you got the kill, on the right if you died, and on both sides for a Clove revive. The killer's bar is teal for allies and red for enemies.
     - New entries are detected by **slot logic**: the feed only appends at the bottom and only moves entries up. Each current entry is matched one-to-one to a known entry in the same or next slot within the last 2 s.
     - So a briefly unreadable entry isn't double-counted (the Phase 0 "false death": a red damage tint turns your yellow portrait orange), and a new entry is counted even when older ones shift or fade at the same moment.
-    - Tint compensation itself is a Phase 3 item.
-  - `economy`: your credits (bottom-right, visible during rounds too) and, when the buy menu is open during the buy phase, the team panel with each teammate's credits.
-  - `combat_report`: on your death, the "KILLED BY …" recap and combat report, giving damage dealt to and taken from each enemy.
-  - `health`, `abilities` (charges, ult points).
+    - **Tint compensation:** the red damage vignette shifts your yellow portrait towards orange, so a second hue window (orange) is also read and flagged `tinted`. A tinted read may continue a known entry but never start one, because coral-red enemy bars fall in the same window.
+  - `bottom`: your credits (bottom-right, visible during rounds too), health, ammo, ability charges and ult points. Credits with a leading zero are a misread and are dropped. The buy menu's team panel (teammates' credits) is not built yet.
+  - `combat`: on your death, the combat report: damage dealt to and taken from each enemy. Rows are found wherever the panel sits (its height depends on the number of enemies involved) by their fixed pitch, centred in the panel.
   - `minimap`: see §5.2.1.
 - **Techniques:** OpenCV top-hat + template matching and colour/texture tests, with no OCR or ML. S2 measured about 1.7 ms per frame for timer, scores, portraits and kill feed combined.
 - **Masking:** the layout also lists **name areas** (kill feed, team chat, buy-menu team panel, combat report, death recap). They're blacked out on every image that leaves the PC and on committed fixtures.
-- **Frame sources:** `LiveSource` (the recorder tap), `FolderSource`, `VideoSource`. Test fixtures are native-resolution crops. Other resolutions are tested with real native captures; downscaled frames only stand in until those exist, and are labeled as such.
+- **Frame sources** (`hud/sources.py`): `tap_view` (the recorder's live tap), `archive_views` (the native HUD archive, every region decoded in lockstep), `video_views` (a full-screen video, development only). Test fixtures are native-resolution crops. Other resolutions are tested with real native captures; downscaled frames only stand in until those exist, and are labeled as such.
 
 #### 5.2.1 Minimap: every mode, nothing to configure
 
@@ -145,8 +144,9 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 
 - **Live, minimal:** kills, deaths and round boundaries only, which is enough to protect the right segments.
 - **After the match:** the full per-second timeline is built from the saved crops: positions and facing from the minimap tracker, economy, combat report, health and abilities.
-- `builder.py` runs incrementally for the live subset and in batch after the match. `smoothing.py` debounces values. `rounds.py` is the round state machine.
-- **Round clock:** every timer read votes for `round start = t − (100 − value)`. A round is a tight cluster of votes that includes values ≥ 50, which separates it from the buy-phase countdown. In S2 this put all 7 round starts within 0.4–1.1 s of the answer key, even though only 59% of single frames read correctly.
+- `builder.py` runs incrementally for the live subset (`full=False`) and in batch after the match. `rounds.py` is the round state machine, `killfeed.py` the slot tracker, `postmatch.py` the post-match additions (buy phase, combat report, util, ult, 1 Hz ticks). `replay.py` runs the whole pipeline on a saved recording (`valcoach replay <folder>`).
+- **Round clock:** every timer read votes for `round start = t − (100 − value − 0.5)`: the clock shows whole seconds rounded down, so a read of `v` means `v + 0.5` s left on average. A round is a tight cluster of votes that includes values ≥ 50 and at least 3 distinct values, which separates it from the buy-phase countdown and from a display frozen after a defuse.
+- **Round end:** the midpoint between the last running clock read and the first sign of the end (a score change or the end-of-round countdown). The countdown waits up to 3 s for the score to name the winner. A plant is 2 spike-icon reads within 1.25 s (the icon flickers while fading in).
 - **Tick (1 Hz):** `t, round, phase, round_clock, health, my_pos, my_callout, allies_alive, enemies_alive, abilities, ult_points, credits`.
 - **Events:**
   - `round_start`, `round_end{won}`
@@ -299,9 +299,9 @@ src/valcoach/
   core/                gate, priority, game, paths, storage, logs, ffmpeg
   gamedata/            valorant-api.com static data
   recorder/            ffmpeg command, process supervisor, ring (prune / protect by move or copy)
-  hud/                 layout (fractions + black bars), layout_detect (automatic), sources, readers/, templates/,
-                       minimap/ (mode + scale detection, registration tracker), layouts/*.toml (starting guesses)
-  events/              model, smoothing, rounds, builder
+  hud/                 layout (reference boxes, scale, black bars), layout_detect (automatic), sources, readers/,
+                       templates/*.json, minimap/ (mode + scale detection, registration tracker)
+  events/              model, rounds, killfeed, builder, postmatch, replay
   clipper/             moments, scoring, retain, export
   coach/
     client.py          provider-neutral interface + usage normalization + logging
