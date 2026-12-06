@@ -68,13 +68,17 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 
 ### 5.1 recorder/
 
-- **Capture:** one bundled-ffmpeg subprocess using `ddagrab` (Desktop Duplication) on the monitor that shows VALORANT.
-- **Encode:** the encoder is chosen by probing, in this order: `h264_nvenc`, `hevc_nvenc`, `h264_amf`, `h264_qsv`. There's a keyframe every second.
-- **Output:** the `segment` muxer writes 2 s MPEG-TS segments with monotonically increasing names (`buffer/seg_<n>.ts`) and a segment list.
-- **Ring:** `ring.py` deletes segments that ended more than `buffer_seconds` ago, default **240 s** (4 min).
-- **Protecting segments:** they are always **moved** (rename, same drive) or **copied** out of the ring folder into `matches/<id>/retained/`, **never hard-linked**. ffmpeg reopens and truncates a segment filename when it reuses it, which would corrupt a hard link. Monotonic names plus move/copy keep a protected file safe whatever ffmpeg does next.
-- **HUD tap:** a second output of the same ffmpeg process sends raw HUD crops over a pipe at 4 fps, **at native resolution and before any scaling or encoding**. That's one capture and one clock: frame n is at n/4 s. HUD reads never come from the downscaled or compressed recording: in Phase 0, 720p frames cut score accuracy from 93% to 68%.
-- **Limits:** `BELOW_NORMAL_PRIORITY_CLASS`, `CREATE_NO_WINDOW`, `-filter_threads 1`. A supervisor restarts ffmpeg on failure and records the gap.
+- **Capture:** one bundled-ffmpeg subprocess capturing the monitor that shows VALORANT, with one of two OS screen-capture APIs (never a window, so nothing touches the game process):
+  - `dda`: Desktop Duplication (`ddagrab`). Native resolution only: this ffmpeg has no working GPU scaler for its frames.
+  - `wgc`: Windows Graphics Capture (`gfxcapture`), which can downscale inside the capture on the GPU. When it does, a second native-resolution WGC capture at 4 fps feeds the HUD.
+  - Which one is the default, and at what resolution, frame rate and quality, is decided by the in-game A/B (MIGRATION.md, Phase 2).
+- **Encode:** chosen by really encoding a few test frames with each, in this order: `h264_nvenc`, `h264_amf`, `h264_qsv`, then `libx264` (CPU, capped at 1080p30 and 2 threads). If ffmpeg dies at start-up with one, the next is tried. There's a keyframe every second.
+- **Output:** the `segment` muxer writes 2 s MPEG-TS segments with monotonically increasing names (`buffer/video/seg_<n>.ts`, the counter persists across restarts) and a CSV list that ffmpeg appends to as each segment completes.
+- **Ring:** `ring.py` deletes complete segments that ended more than `buffer_seconds` before the newest, default **240 s** (4 min). It never touches the segment being written, or one that a pending protection still wants.
+- **Protecting segments:** they are always **moved** (rename, same drive) or **copied** out of the ring folder into `matches/<id>/retained/`, **never hard-linked**. ffmpeg reopens and truncates a segment filename when it reuses it, which would corrupt a hard link. Monotonic names plus move/copy keep a protected file safe whatever ffmpeg does next. A protection can reach into the future (a kill at t wants t−20 … t+4) and takes each segment as it completes. Each destination gets a `segments.jsonl` manifest, which export reads.
+- **HUD tap:** a second output of the same ffmpeg process sends the live readers' crops (top bar, kill feed) over a pipe at 4 fps, **at native resolution and before any scaling or encoding**, packed into one raw frame. That's one capture and one clock: frame n is the source frame at exactly n/4 s. Run times map onto the app's monotonic clock through one offset per ffmpeg run. HUD reads never come from the downscaled or compressed recording: in Phase 0, 720p frames cut score accuracy from 93% to 68%. The reader never blocks ffmpeg: if nobody consumes, it drops the oldest frame.
+- **HUD archive:** a third output saves all four native crops (top bar, kill feed, minimap, bottom bar) near-lossless at 4 fps in 60 s MKV segments (`buffer/hud/`), one titled stream per region, for the post-match readers.
+- **Limits:** `BELOW_NORMAL_PRIORITY_CLASS`, `CREATE_NO_WINDOW`, `-filter_threads 1 -filter_complex_threads 1`. A supervisor restarts ffmpeg on failure (with back-off) and records the gap; stopping sends `q` so the last segment is finalized.
 - **When it runs:** whenever the game process is up.
 - **Disk:** at ~33 Mbps (v0.1's quality) the 4-minute ring holds about 1 GB. The bitrate is configurable.
 - **Spike S1 (Phase 0) measured,** at 2560×1440, 60 fps, desktop:
@@ -84,7 +88,7 @@ The HUD readings and the video come from one capture and share one clock, so v0.
   - segments were exactly 2.000 s
   - the HUD tap ran at 4.0008 fps with 12 ms drift over 60 s
 
-  The in-game FPS cost is still to be measured (MIGRATION.md, Phase 0).
+  The in-game uncapped A/B then measured a 24% median FPS loss, which Phase 2 is cutting (MIGRATION.md).
 
 ### 5.2 hud/
 
@@ -350,7 +354,7 @@ docs/
 | A HUD patch breaks readers | Per-patch fixtures, readers that fail to "unknown", the accuracy harness. |
 | Settings vary between players | Fractions of the game area, black-bar detection, automatic layout/minimap detection, all minimap modes supported, manual fallback only if detection fails. |
 | The minimap tracker on rotating + centered maps is the hardest reader | It runs post-match only, from spawn initialization with forward/backward tracking. Accuracy is measured against answer keys (Phase 0 results), and the clipper/coach treat low-confidence positions as unknown. |
-| In-game FPS cost | Desktop numbers are small. The in-game A/B is pending. |
+| In-game FPS cost | S1 measured −24% uncapped. Phase 2's A/B, measured with PresentMon, compares capture APIs, resolution, frame rate and quality and picks the default from that. |
 | The unsigned `.exe` triggers SmartScreen / antivirus (PyInstaller onefile is often flagged) | Code signing, release checklist (Phase 8). |
 | Anti-cheat / terms of service | Screen capture only, no game-process interaction, all feedback after the match, Riot disclaimer, Riot Developer Portal registration before release. |
 | Provider drift (prices, caching rules, image costs) | `pricing.py` and the provider adapters are the only places that know; recheck the docs on each release. |

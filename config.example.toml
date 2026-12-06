@@ -40,3 +40,11 @@ cache_ttl = "short"           # "short": OpenAI 30m / Anthropic 5m for the match
 shard = ""                    # na / eu / ap / kr; empty = auto-detect from ShooterGame.log
 region = ""
 client_version = ""
+
+[recorder]                    # screen recorder (v0.2); leave keys out to use the defaults
+# backend = "dda"             # dda (Desktop Duplication) or wgc (Windows Graphics Capture)
+# fps = 60
+# height = 0                  # 0 = native; 1080 = downscale on the GPU (wgc only)
+# cq = 23                     # higher = smaller files, lower quality
+# encoder = "auto"            # auto tries h264_nvenc, h264_amf, h264_qsv, then libx264
+# buffer_seconds = 240        # the ~4 minute ring

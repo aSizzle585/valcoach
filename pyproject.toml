@@ -16,6 +16,7 @@ dependencies = [
     "pillow>=10",
     "pandas>=2",
     "rich>=13",
+    "numpy>=1.26",  # recorder HUD tap (Phase 2)
 ]
 
 [project.optional-dependencies]

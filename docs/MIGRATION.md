@@ -1,6 +1,6 @@
 # Migration plan: v0.1 → v0.2
 
-> **Status:** Phases 0 and 1 are done. Phase 1's OpenAI live checks ran (results below); the Anthropic live checks are **pending a key** and don't block Phase 2. Phase 2 waits for your OK. The in-game FPS A/B is done (S1 results).
+> **Status:** Phases 0 and 1 are done. Phase 1's OpenAI live checks ran (results below); the Anthropic live checks are **pending a key**. **Phase 2 is built and tested offline; its in-game A/B (uncapped and 144-cap) and the full-match check are waiting for your runs**, and the default settings are picked from them.
 > Target design: [ARCHITECTURE.md](ARCHITECTURE.md). Settings: [SETTINGS.md](SETTINGS.md).
 > Nothing gets deleted without asking at that phase. Every deletion is marked **[ask]**.
 
@@ -270,6 +270,39 @@ Spike `tools/spikes/s3_minimap.py` on the v0.1 Haven recording. The crops are th
 - Tests on `testsrc` + libx264.
 - **Exit:** a full match with on-time pruning, and the S1 A/B meeting the targets above (including the 144-cap run).
 
+**Built (2026-12-05):**
+- `core/paths.py` (the only place that builds data paths; `VALCOACH_HOME` overrides it in tests), `core/priority.py` (below-normal + no window for every subprocess, single-threaded ffmpeg filter graphs, thread caps), `core/game.py` (process names from a toolhelp snapshot; no handle to the game is ever opened, and a test checks the source for it), `core/ffmpeg.py` (configured/env path → onefile bundle extracted once to `bin\` and re-copied only when its SHA-256 differs → previously extracted → PATH → winget).
+- `recorder/`:
+  - `settings.py`: the settings, the HUD crop regions, and the named presets the A/B compares. Optional `[recorder]` overrides in the config.
+  - `encoders.py`: probe by really encoding 5 frames, then fall back `h264_nvenc` → `h264_amf` → `h264_qsv` → `libx264`. The supervisor also falls back at run time if an encoder dies at start-up. `libx264` is capped at 1080p30 and 2 threads.
+  - `command.py`: one ffmpeg process with up to three outputs: the ring (2 s MPEG-TS segments, monotonic names, a CSV list ffmpeg appends to as each segment completes, a keyframe every second), the **HUD tap** (native crops at 4 fps on stdout, packed into one raw frame) and the **HUD archive** (the four native crops, near-lossless, one titled stream each, 60 s MKV segments, kept 3 h, for the post-match readers).
+  - `ring.py`: prunes by segment time, never touches the segment being written, protects by `os.replace` (same drive) or copy (other drive, locked file, or `mode="copy"`), never `os.link`. Protections can reach into the future and take segments as they complete. Pruning never deletes a segment a pending protection still wants. A manifest is written per destination.
+  - `supervisor.py`: `Recorder`, with restart and back-off, the gap recorded, a graceful `q` stop, a per-run clock offset (below), a segment counter that persists across restarts, orphan sweep, and logs to files only (a test checks the package never prints).
+  - `tap.py`: the HUD tap reader. It never blocks ffmpeg: it drops the oldest frame if nobody consumes, and a failing consumer can't stop it.
+  - `export.py`: stream-copy concat of protected segments into an mp4, starting on the keyframe at or before t0; refuses while `LIVE`.
+- **One clock:** the HUD tap's frame n is the source frame at exactly n/4 s (`fps=4:round=up`; the default rounding gave frame n the image from up to 0.12 s later). Segment times and tap times map onto `time.monotonic()` through one offset per ffmpeg run: the smallest "arrival − run time" seen so far. At start-up the encoder initializes after the first frame is stamped, so early events arrive ~0.2 s late; the estimate settles within a few seconds. A test checks that video segment k starts at the same instant as tap frame 4k.
+- **Tests (offline, 158 in all):** ring logic on plain files (`test_recorder_ring.py`); command builder, encoder order, tap packing (`test_recorder_command.py`); the real recorder on synthetic video with libx264, whose pattern encodes (x, y, frame number) in each pixel, so crop positions and tap timing are checked exactly: pruning on time, protect = move with `st_nlink == 1` surviving a rewrite of the old name, restart gap, run-time encoder fallback, archive streams, export and the `LIVE` refusal (`test_recorder_media.py`); `core/` (`test_core_runtime.py`); the A/B tool's analysis (`test_recorder_ab_tool.py`).
+
+**Findings so far (before the in-game runs):**
+- **The S1 A/B had a confound.** Its FPS probe was itself a DDA capture, running in the "off" phase too. The new A/B uses **PresentMon 2.6.1** instead (Intel's signed console exe, downloaded with your OK to `%LOCALAPPDATA%\ValCoach\dev\tools\presentmon\`; dev-only). It traces OS events, needs no screen probe and no admin rights for your game, and reports present mode, display latency and GPU/CPU busy time per frame. Its frames are matched to phases on the QPC clock: its local-time stamps were 5 h off from Python's under the Git Bash `TZ` setting.
+- **GPU downscaling:** this ffmpeg (9.1, gyan full) has **no working GPU scaler for DDA frames**. `scale_d3d11` fails to create its output texture (`E_INVALIDARG`) even for uploaded NV12, CUDA can't be derived from D3D11, and NVENC won't take D3D12 frames. **WGC (`gfxcapture`) can scale inside the capture.** So the 1080p presets are WGC, with a second native WGC capture at 4 fps for the HUD (two sessions in one process work). A crop on GPU frames is silently ignored, so HUD crops come after one 4 fps download, as in S1.
+- **First numbers, in the menus** (~990 FPS, one round, 7 s windows, so only indicative): DDA 1440p60 −28% to −33% median FPS, display latency 0.9 → 1.5 ms. WGC 1440p60 −19%, 1.2 ms. WGC 1080p30 CQ 28 −0.7%, latency unchanged. **The present mode stayed "Hardware: Independent Flip" in every case**, so capture doesn't force composition, at least in the menus. NVENC load: DDA 1440p60 52%, WGC 1440p60 25%.
+
+**In-game A/B (`tools/recorder_ab.py`, waiting for your two runs):**
+- In the Range, fullscreen and focused, standing still: `.venv\Scripts\python tools\recorder_ab.py --label uncapped`, then again at your 144 cap with `--label cap144`. About 14 minutes each; it prints only at the start and the end, and writes `ab_result.txt` to paste back.
+- 8 presets × 2 rounds (the second in reverse order), 30 s each (the first 7 s not measured), with "off" phases between every pair. Each preset is compared with the off phases right before and after it:
+
+  | Preset | Isolates |
+  |---|---|
+  | `dda-capture-only`, `wgc-capture-only` | the cost of each capture API alone (no encode, no tap) |
+  | `dda-1440p60-cq23` | S1's configuration on the new recorder |
+  | `dda-1440p60-cq23-nohud` | the HUD tap + archive (vs the line above) |
+  | `dda-1440p30-cq28` | frame rate and quality on DDA |
+  | `wgc-1440p60-cq23` | DDA vs WGC at the same settings |
+  | `wgc-1080p60-cq23` | GPU downscale before encoding |
+  | `wgc-1080p30-cq28` | all three savings together |
+- Full-match check (exit item): `.venv\Scripts\python tools\recorder_ab.py --match` during one real match → `match_result.txt` (pruning lag, ring size, gaps, tap rate, a protect + export check).
+
 ## Phase 3: hud/ + events/, offline
 
 **Requirements added after the Phase 0 results:**
@@ -334,6 +367,7 @@ Nothing below happens until you say yes at that phase.
 | Phase | To delete |
 |---|---|
 | 1 | nothing (the two v0.1 coach modules were moved to `coach/providers/` with `git mv`, not removed) |
+| 2 | nothing (`tools/spikes/s1_capture.py` stays as the record of the S1 numbers; the new A/B is `tools/recorder_ab.py`) |
 | 4 | `watcher.py`, `pipeline.py`, `capture/obs.py`, `sources.py`, `riot/local.py`, `riot/remote.py`, the alignment code in `sessions.py` and `analysis/timeline.py`, their tests, `obsws-python` |
 | 5 | `report/html.py`, the `report` command |
 | 7 | leftover config keys and dead tests |

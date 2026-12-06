@@ -116,3 +116,12 @@ def offline(monkeypatch):
     gate.set(State.NO_GAME)
     yield
     gate.set(State.NO_GAME)
+
+
+@pytest.fixture(autouse=True)
+def app_home(tmp_path_factory, monkeypatch):
+    """Every test gets its own app-data root, so nothing touches the real %LOCALAPPDATA%\\ValCoach."""
+    home = tmp_path_factory.mktemp("valcoach_home")
+    monkeypatch.setenv("VALCOACH_HOME", str(home))
+    monkeypatch.delenv("VALCOACH_FFMPEG", raising=False)
+    return home

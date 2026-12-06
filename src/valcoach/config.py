@@ -95,6 +95,23 @@ class CoachConfig(BaseModel):
     cache_ttl: str = "short"
 
 
+class RecorderConfig(BaseModel):
+    """Overrides for the screen recorder; every key left out uses recorder.settings.DEFAULT."""
+
+    backend: str | None = None        # dda (Desktop Duplication) | wgc (Windows Graphics Capture)
+    monitor: int | None = None
+    fps: int | None = None
+    height: int | None = None         # 0 = native; 1080 = downscale on the GPU (wgc)
+    cq: int | None = None             # higher = smaller files, lower quality
+    encoder: str | None = None        # auto | h264_nvenc | h264_amf | h264_qsv | libx264
+    buffer_seconds: float | None = None
+
+    def to_settings(self):
+        from .recorder.settings import DEFAULT
+
+        return DEFAULT.with_(**{k: v for k, v in self.model_dump().items() if v is not None})
+
+
 class RiotConfig(BaseModel):
     # Leave empty to auto-detect from ShooterGame.log.
     shard: str = ""
@@ -111,6 +128,7 @@ class Config(BaseModel):
     media: MediaConfig = Field(default_factory=MediaConfig)
     coach: CoachConfig = Field(default_factory=CoachConfig)
     riot: RiotConfig = Field(default_factory=RiotConfig)
+    recorder: RecorderConfig = Field(default_factory=RecorderConfig)
 
     @property
     def matches_dir(self) -> Path:
