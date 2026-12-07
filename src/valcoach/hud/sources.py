@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import queue
+from functools import lru_cache
 import subprocess
 import threading
 from collections.abc import Iterator, Sequence
@@ -138,6 +139,77 @@ def archive_views(rec: Recording, layout: Layout | None = None, regions: Sequenc
         for r in readers.values():
             r.close()
         lst.unlink(missing_ok=True)
+
+
+@lru_cache(maxsize=4096)
+def _file_frames(ffprobe: str, path: str, size: int, mtime: float) -> int:
+    r = ffm.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries",
+                 "stream=nb_read_packets", "-of", "csv=p=0", path], timeout=120)
+    if r.returncode != 0:
+        raise RuntimeError(f"ffprobe failed on {Path(path).name}: {r.stderr[-300:]}")
+    return int(r.stdout.strip().split(",")[0])
+
+
+def file_frames(ffprobe: Path, f: Path) -> int:
+    """Frames in one archive file (packets of its first stream, counted without decoding; cached)."""
+    st = f.stat()
+    return _file_frames(str(ffprobe), str(f), st.st_size, st.st_mtime)
+
+
+def stream_frames(rec: Recording, name: str, start_s: float = 0.0, end_s: float | None = None,
+                  crop: tuple[int, int, int, int] | None = None, ff: ffm.FFmpeg | None = None,
+                  threads: int = 1) -> Iterator[tuple[int, np.ndarray]]:
+    """(frame index, BGR crop) of one archive stream from start_s to end_s (archive time).
+
+    `crop` = (x, y, w, h) inside the stream, cut by ffmpeg before the pipe (no scaling). Each file
+    the window touches is decoded on its own, with the seek inside the first one: seeking through
+    the concat demuxer read everything before the seek point. The archive has a keyframe every
+    second, so a window seek decodes at most one extra second."""
+    ff = ff or ffm.resolve()
+    titles = _stream_titles(ff.ffprobe, rec.files[0])
+    k = titles.index(name)
+    info = probe_video_streams(ff.ffprobe, rec.files[0])[k]
+    w, h = int(info["width"]), int(info["height"])
+    if crop is not None:
+        w, h = crop[2], crop[3]
+    i0 = max(0, int(round(start_s * rec.fps)))
+    i1 = None if end_s is None else int(round(end_s * rec.fps))
+    files = list(rec.files)
+    counts = [None] * len(files)
+    base = 0
+    i = i0
+    for j, f in enumerate(files):
+        if i1 is not None and i >= i1:
+            return
+        last = j == len(files) - 1
+        if len(files) > 1 and not last:
+            counts[j] = file_frames(ff.ffprobe, f)
+            if i >= base + counts[j]:
+                base += counts[j]
+                continue
+        local = i - base
+        argv = [str(ff.ffmpeg), "-hide_banner", "-loglevel", "error", "-nostdin",
+                *priority.FFMPEG_GLOBAL_THREAD_ARGS, "-threads", str(threads)]
+        if local > 0:
+            argv += ["-ss", f"{local / rec.fps:.3f}"]
+        argv += ["-i", str(f), "-map", f"0:v:{k}"]
+        if i1 is not None:
+            argv += ["-frames:v", str(i1 - i)]
+        if crop is not None:
+            x, y, cw, ch = crop
+            argv += ["-vf", f"crop={cw}:{ch}:{x}:{y}"]
+        argv += ["-f", "rawvideo", "-pix_fmt", "bgr24", "-fps_mode", "passthrough", "pipe:1"]
+        r = _StreamReader(argv, w, h)
+        r.start()
+        try:
+            while (fr := r.q.get()) is not None:
+                yield i, fr
+                i += 1
+        finally:
+            r.close()
+        if counts[j] is not None:
+            base += counts[j]
+            i = max(i, base)          # a short read never shifts the next file's indices
 
 
 def video_views(video: Path, fps: int = 4, layout: Layout | None = None, ff: ffm.FFmpeg | None = None,

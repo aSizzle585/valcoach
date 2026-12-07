@@ -51,6 +51,8 @@ def main(argv: list[str] | None = None) -> int:
     rpl = sub.add_parser("replay", help="read the HUD and build events from a saved recording (offline)")
     rpl.add_argument("path", type=Path, help="record_matches session folder, HUD archive folder, or a video")
     rpl.add_argument("--out", type=Path, help="output folder (default: the replays folder under %%LOCALAPPDATA%%/ValCoach)")
+    rpl.add_argument("--no-minimap", action="store_true", help="skip minimap tracking")
+    rpl.add_argument("--full-minimap", action="store_true", help="track every alive frame, not just the windows")
 
     args = ap.parse_args(argv)
     if args.cmd == "replay":
@@ -60,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
         from .events.replay import replay
 
         out = args.out or paths.replays_dir() / (args.path.stem if args.path.is_file() else args.path.name)
-        print(json.dumps(replay(args.path, out), indent=1))
+        print(json.dumps(replay(args.path, out, minimap=not args.no_minimap, full_minimap=args.full_minimap), indent=1))
         return 0
     cfg = load_config(args.config)
     con = Console()
@@ -132,4 +134,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()   # post-match worker processes in the frozen --onefile exe (Phase 8)
     sys.exit(main())

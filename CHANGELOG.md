@@ -5,6 +5,44 @@ The detailed plan and measurements are in [docs/MIGRATION.md](docs/MIGRATION.md)
 
 ---
 
+## Phase 3b: the minimap, fast enough to run after every match (tag `v0.2-phase3b`, 6 December 2026)
+
+**What changed**
+- After a match, ValCoach now knows where you stood and which way you faced, on the map, around every kill, death, round start and round end, along with where your teammates (and any enemies shown) were. It reads all of this from the minimap alone.
+- It works out which map you played and how far the minimap is zoomed in, by comparing the minimap with every map's picture. No Riot data is used. Both maps in the new test matches were recognised.
+- Every minimap setting is handled in code: rotating or fixed, centred on you or not. Rotating and centred (the usual setting) is measured on real matches; the other three settings are tested only on generated minimaps, since no recordings with them exist yet.
+- Post-match work now **pauses as soon as a new match starts** and picks up where it left off. Checked by faking a 10-second match start halfway through: the results came out identical.
+- `valcoach replay` runs the minimap too (`--no-minimap` to skip it, `--full-minimap` to track every moment you're alive, not just around the key moments).
+
+**Faster**
+- Tracking one minimap picture took 0.21 s and now takes about 0.02 s. It runs in 4 background processes at low priority, while the on-screen info is still being read.
+- How: a quick first guess on a much smaller copy of the map and a sharper check on a medium copy. A rule that the middle of the minimap (you) must be standing on floor removed most wrong guesses. A search of the whole map runs only when the tracker loses its place.
+- Reading the on-screen info got faster too: it no longer decodes the minimap video it didn't use, and jumping to a moment in a long recording now opens just the file that holds it.
+
+| Recording | Before | Now |
+|---|---|---|
+| Development match, 11 minutes | 100 s (on-screen info only) | **27 s** (on-screen info + minimap) |
+| New matches, 24.5 minutes | - | **62 s** |
+| A 44.5-minute recording, 24 rounds | about 35 minutes estimated for the minimap alone | **106 s** (target: under 5 minutes) |
+
+**How accurate it is** (measured against Riot's own data at the moments of each kill)
+
+| | Development match (Haven) | New match: Haven | New match: Lotus |
+|---|---|---|---|
+| Your position, typical error | 0.61 m | **0.58 m** | **0.67 m** |
+| Your position within 2 m | 92% | 100% | 90% |
+| Which way you faced, typical error | 1.7° | **1.8°** | **0.9°** |
+| Teammates shown within 5 m of where they were | 81% (Phase 0: 71%) | **91%** | **67%** |
+
+- Overall on the new matches, 76% of teammates were placed within 5 m, beating Phase 0's 71%. Lotus alone fell short: on that bigger map some teammates were outside the minimap's view. That's in the backlog.
+- Two early findings didn't hold up. The minimap is not half a second behind the game (that was tracking error). The zoom is the same on every map once you count in map-picture pixels instead of metres.
+
+**Still to do** (in the backlog): teammates on Lotus, checking that enemy icons are real, catching more kill moments inside the tracked windows (61–68% today; tracking everything catches 84–94% and costs little more), and speeding up the on-screen info pass, which is now the slowest part.
+
+245 tests pass (23 new for the minimap) with no game, network or API key. **No paid API calls** in this phase.
+
+---
+
 ## Phase 3a: reading the game's on-screen info into match events (tag `v0.2-phase3a`, 6 December 2026)
 
 Phase 3 was split in two: 3a reads the on-screen info, and 3b (next) handles the minimap.

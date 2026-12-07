@@ -83,6 +83,8 @@ class Layout:
     source: str = "default"                      # default | detected | manual
     confidence: float = 0.0
     notes: dict = field(default_factory=dict)
+    # Minimap geometry (reference px), mode and zoom per map, found after the first match (3b).
+    minimap: dict = field(default_factory=dict)
 
     @classmethod
     def default(cls, screen: tuple[int, int]) -> Layout:
@@ -121,7 +123,8 @@ class Layout:
     @classmethod
     def from_json(cls, d: Mapping) -> Layout:
         return cls(tuple(d["screen"]), tuple(d["area"]), float(d.get("hud_scale", 1.0)),
-                   d.get("source", "default"), float(d.get("confidence", 0.0)), dict(d.get("notes", {})))
+                   d.get("source", "default"), float(d.get("confidence", 0.0)), dict(d.get("notes", {})),
+                   dict(d.get("minimap", {})))
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -62,7 +62,7 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 | `LIVE` | round timer/score HUD appears (agent select too, if detectable, see D3) | recorder; live HUD readers (kill feed, timer, score, portraits); saving minimap crops; detecting kills, deaths and round boundaries; protecting segments around them | nothing user-facing: no API calls, speech or export; no minimap tracking, scoring or clip cutting |
 | `POST_MATCH` | final score reached, or the match HUD has been gone for 20 s | (nothing live) | post-match jobs, app, voice |
 
-`require_post_match()` raises `LiveMatchError` in `LIVE`. The post-match queue saves each step's output, checks the gate before every step, and suspends while `LIVE`.
+`require_post_match()` raises `LiveMatchError` in `LIVE`. The post-match queue saves each step's output, checks the gate before every step, and suspends while `LIVE`. Long steps pause mid-step too: `core/pause.PauseSignal` follows the gate, and every post-match loop (the HUD pass, minimap setup, each minimap worker) calls `checkpoint()` once per frame, so work stops within a frame of a match starting and resumes where it was (built and checked in Phase 3b).
 
 ## 5. Components
 
@@ -102,7 +102,7 @@ The HUD readings and the video come from one capture and share one clock, so v0.
   - In S2 the black-bar finder was pixel-exact on 85 frames × 4 layouts, and the readers gave the same results at 1080p and 720p (MIGRATION.md).
 - **Automatic layout detection (no calibration step):**
   - `hud/layout_detect.py` finds the game area, then the HUD scale: a coarse-to-fine search (0.80–1.25) correlating the top bar's gradient image with a template built from development frames (`templates/topbar.json`). Built in Phase 3a.
-  - It will also detect the minimap's position, radius, mode and scale (§5.2.1, Phase 3b).
+  - The minimap's ring, mode and zoom are detected post-match from the first rounds' minimap crops (§5.2.1) and stored in `Layout.minimap`.
   - `ensure()` caches the result in `%LOCALAPPDATA%\ValCoach\layout.json` and re-checks it against each new match's frames (`verify`).
   - If detection fails, the default layout for the screen is used and recording carries on; the app later asks once for the fallback (click the timer and the minimap on a screenshot).
 - **Live vs post-match readers:**
@@ -123,22 +123,25 @@ The HUD readings and the video come from one capture and share one clock, so v0.
 
 #### 5.2.1 Minimap: every mode, nothing to configure
 
-- **Reference images:** from v0.1's static-asset source. valorant-api.com's map data already holds each map's minimap image (`displayIcon`) and the world↔image transform (`xMultiplier`, `yMultiplier`, `xScalarToAdd`, `yScalarToAdd`); v0.1 cached the data but never downloaded the image. `gamedata/` downloads and caches it. Checked on Haven: 19 of 21 callouts and all 37 of your positions in the answer key land on the map floor.
-- **Mode detection** (first rounds of a match):
-  - Centered: your yellow icon stays at one point.
-  - Rotating or moving: the map floor changes between frames 1 s apart.
-  - Scale: a coarse-to-fine search over zoom levels while initializing from spawn.
-  - On your v0.1 recording it detected rotating + centered.
+Built in Phase 3b (`hud/minimap/`); results in MIGRATION.md 3b.
+
+- **Reference images:** `gamedata/maps.py` downloads valorant-api.com's map list, each map's minimap image (`displayIcon`) and its world↔image transform, cached for 30 days in `cache\gamedata\`. `reference.py` turns the image into a floor image at 1/16, 1/8 and 1/4, plus a "walkable" image (floor dilated by 3 m).
+- **One model for every mode:** a minimap pixel `o = c + k·R(θ)·(g − p)` for a map-image point `g`, where `c` is the ring centre, `k` the zoom, `θ` the map's rotation and `p` the map point under the ring centre.
+  - Rotating: `θ` follows your facing (facing = −90° − θ). Fixed: `θ` is locked per round.
+  - Centered: `p` is your position. Non-centered: your yellow icon is found and mapped through the same transform; its arrow gives facing. A fixed, non-centered map is static.
+- **Detection** (`geometry.py`, from minimap crops early in the first rounds): centered = your icon sits at one spot (then the ring is searched around it); otherwise the viewport is the bounding circle of where the floor shows. Map moves = the floor changes between frames 1 s apart. Rotating = the tracked rotation spreads within rounds.
+- **Map and zoom from the minimap alone** (no Riot data): every playable map × a zoom grid is searched whole-map at 1/16 on 3 frames (spread over the worker pool), the best 3 are re-scored at 1/8 on a finer grid, and the zoom is polished. The zoom turned out constant per map-image pixel (0.37 on Haven and Lotus), so the cached zoom carries to new maps. ~17–22 s per match.
 - **Live:** only the minimap crops are saved, as native-resolution, near-lossless 4 fps video. No tracking work happens live.
-- **Rotating and/or centered** (post-match, per round):
-  1. Initialize at round start from both spawn callouts, with a full rotation search.
-  2. Track frame to frame with a small local search: ±15° in rotation and a few metres in translation, widening when the match score drops (flicks, spectating).
-  3. Run the same tracker backwards from the end of the round, keep the better match per frame, and smooth positions and angles over the round.
-  4. Matching compares a "map floor" mask of the crop with the reference image at quarter resolution. Coloured pixels (abilities, ally/enemy icons), your centre icon and everything outside the circle are masked out.
-  5. The recovered rotation is your facing; the centre is your position. Ally and enemy icons go through the same transform into map coordinates.
-  6. Tracking pauses while you're dead, because the minimap then follows the teammate you're spectating.
-- **Fixed, non-centered:** the easy case. The map is static, so your icon's position is your position, and its arrow or vision cone gives facing.
-- **Accuracy on the v0.1 Haven recording**, against the answer key at 37 kill moments: position median 0.86 m (86% within 2 m), facing median 4.0° (89% within 20°), with no fitted offset. Ally icons are a weaker first pass (71% within 5 m). About 0.2 s of CPU per frame on one thread, so Phase 3 will parallelize across rounds and skip non-live frames. Details: MIGRATION.md, Phase 0 results.
+- **Tracking** (`tracker.py`, post-match, per round, in parallel workers):
+  1. Matching compares the crop's "map floor" mask with the reference's floor image (fast normalized correlation; invalid pixels set to the mean). Coloured pixels (abilities, icons), your icon and everything outside the ring are masked out.
+  2. Each frame: a local search at 1/8 (±12° in 3° steps around the predicted rotation, ±5 px), then one position refinement at 1/4.
+  3. Centered modes: the ring centre must be within 3 m of floor, since it's where you stand. This removes most wrong locks.
+  4. Weak frames trigger a whole-map search at 1/16 confirmed at 1/8; weak stretches are re-tracked backwards from the next confident frame; positions and angles are median-smoothed.
+  5. ~13 ms per frame of tracking, ~20 ms with decoding and icons, one thread per worker at below-normal priority.
+- **Icons** (`icons.py`): ally (teal) and enemy (red) icons are found by their ring's centre (a ring-shaped filter on a colour mask, only in boxes around coloured blobs), which separates touching icons; the arrow gives each one's facing. They go through the same transform into map coordinates.
+- **Which frames** (`windows.py`, `clipper/moments.py`): windows around the protected moments (your kills and deaths −20…+4 s, round ends −12 s, round starts +8 s), cut to the live round and to the time you're alive (after your death the minimap follows the teammate you spectate; a revive reopens it). `replay --full-minimap` tracks every alive frame.
+- **Output per tracked frame:** your position (world metres, map pixel, nearest callout), facing, the view radius, ally and enemy icons, and the match score; low-score frames are marked and treated as unknown downstream.
+- **Accuracy** (held-out Haven and Lotus, at kill moments): position median 0.58–0.67 m (90–100% within 2 m), facing median 0.9–1.8°, allies within 5 m 76% overall (Haven 91%, Lotus 67%). No time lag between the minimap and Riot's positions. Fixed and non-centered modes are tested on synthetic minimaps only.
 
 ### 5.3 events/
 
@@ -255,7 +258,7 @@ This fixes v0.1, which billed cached tokens at the full input price. Each `api_c
   bin\ffmpeg.exe                 extracted from the exe on first run
   models\                        voice models, downloaded on first use
   config.toml
-  layout.json                    detected HUD layout, scale and minimap mode (re-checked each match)
+  layout.json                    detected HUD layout, scale, and minimap ring, mode and zoom per map (re-checked each match)
   valcoach.db
   buffer\                        live ring of 2 s segments
   matches\<YYYYMMDD-HHMMSS>\
@@ -264,7 +267,7 @@ This fixes v0.1, which billed cached tokens at the full input price. Each `api_c
     clips\<clip_id>\clip.mp4  clip.json  frames\
     packet.json  report.json  conversation.jsonl
   logs\valcoach.log  logs\api_calls.jsonl
-  cache\                         gamedata
+  cache\gamedata\                maps.json, minimap images (valorant-api.com, 30-day refresh)
 ```
 
 `clip.json` (written by the clipper, never modified afterwards):
@@ -296,13 +299,13 @@ This fixes v0.1, which billed cached tokens at the full input price. Each `api_c
 src/valcoach/
   __main__.py          entry point (exe and CLI): run, review, replay <video>, doctor, calibrate
   config.py  orchestrator.py  doctor.py
-  core/                gate, priority, game, paths, storage, logs, ffmpeg
-  gamedata/            valorant-api.com static data
+  core/                gate, priority, pause (cross-process pause signal), game, paths, storage, logs, ffmpeg
+  gamedata/            valorant-api.com static data (maps.py: maps, transforms, callouts, minimap images)
   recorder/            ffmpeg command, process supervisor, ring (prune / protect by move or copy)
   hud/                 layout (reference boxes, scale, black bars), layout_detect (automatic), sources, readers/,
-                       templates/*.json, minimap/ (mode + scale detection, registration tracker)
-  events/              model, rounds, killfeed, builder, postmatch, replay
-  clipper/             moments, scoring, retain, export
+                       templates/*.json, minimap/ (reference, geometry, tracker, icons, windows, run)
+  events/              model, rounds, killfeed, builder, analyze (HUD pass + minimap jobs), postmatch, replay
+  clipper/             moments (protected windows, built in 3b), scoring, retain, export
   coach/
     client.py          provider-neutral interface + usage normalization + logging
     keys.py            env-var provider/key selection
@@ -354,7 +357,7 @@ docs/
 |---|---|
 | A HUD patch breaks readers | Per-patch fixtures, readers that fail to "unknown", the accuracy harness. |
 | Settings vary between players | Fractions of the game area, black-bar detection, automatic layout/minimap detection, all minimap modes supported, manual fallback only if detection fails. |
-| The minimap tracker on rotating + centered maps is the hardest reader | It runs post-match only, from spawn initialization with forward/backward tracking. Accuracy is measured against answer keys (Phase 0 results), and the clipper/coach treat low-confidence positions as unknown. |
+| The minimap tracker on rotating + centered maps is the hardest reader | It runs post-match only, with a floor prior, whole-map relocation and backward re-tracking of weak stretches. Measured against answer keys on held-out matches (MIGRATION.md 3b.5: 0.58–0.67 m median), and the clipper/coach treat low-score frames as unknown. |
 | In-game FPS cost | S1 measured −24% uncapped. Phase 2's A/B (PresentMon) picked WGC 1080p30 CQ 28: about −5% uncapped and no median loss at a 144 cap. 1% lows at the cap still drop about 8% from the native HUD capture, which Phase 3 addresses with the same A/B tool. |
 | The unsigned `.exe` triggers SmartScreen / antivirus (PyInstaller onefile is often flagged) | Code signing, release checklist (Phase 8). |
 | Anti-cheat / terms of service | Screen capture only, no game-process interaction, all feedback after the match, Riot disclaimer, Riot Developer Portal registration before release. |

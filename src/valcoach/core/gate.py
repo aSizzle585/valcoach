@@ -26,6 +26,7 @@ class Gate:
     def __init__(self) -> None:
         self._state = State.NO_GAME
         self._lock = threading.Lock()
+        self._listeners: list = []
 
     @property
     def state(self) -> State:
@@ -35,6 +36,22 @@ class Gate:
     def set(self, state: State) -> None:
         with self._lock:
             self._state = State(state)
+            listeners = list(self._listeners)
+            st = self._state
+        for cb in listeners:
+            cb(st)
+
+    def subscribe(self, cb) -> None:
+        """`cb(state)` on every change (and once now): post-match work pauses while LIVE."""
+        with self._lock:
+            self._listeners.append(cb)
+            st = self._state
+        cb(st)
+
+    def unsubscribe(self, cb) -> None:
+        with self._lock:
+            if cb in self._listeners:
+                self._listeners.remove(cb)
 
     @property
     def is_live(self) -> bool:

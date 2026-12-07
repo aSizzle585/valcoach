@@ -314,7 +314,8 @@ def run_session(folder: Path, out: Path) -> dict:
     results = {"session": folder.name, "matches": []}
     for n, rec in enumerate(session_recordings(folder)):
         t0 = time.perf_counter()
-        events, readings = build_from_views(archive_views(rec), keep_readings=True)
+        events, readings = build_from_views(archive_views(rec, regions=["top", "killfeed", "bottom"]),
+                                            keep_readings=True)
         secs = time.perf_counter() - t0
         for key in keys:  # every match in the session; keys whose rounds don't line up aren't in this recording
             res = score(events, readings, load_truth(key), lo=-SESSION_MAX_S, hi=SESSION_MAX_S)

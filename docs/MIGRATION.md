@@ -1,6 +1,6 @@
 # Migration plan: v0.1 → v0.2
 
-> **Status:** Phases 0 and 1 are done. Phase 1's OpenAI live checks ran (results below); the Anthropic live checks are **pending a key**. **Phase 2 is done.** The default recorder is WGC capture shrunk to 1080p inside the capture, at 30 fps, CQ 28. Uncapped it costs −4.3% median FPS; at the 144 cap there's no median loss. It writes 42 MB/min. Of its two carried items, the 1% lows at the cap were settled in Phase 3a; the full-match check hasn't been run yet. **Phase 3 is split into 3a (HUD capture cost, layout detection, readers, events, HUD accuracy) and 3b (minimap).** **Phase 3a is done** (2026-12-06): automatic HUD layout detection, readers on native-resolution crops, events, `valcoach replay` and a HUD accuracy harness. The in-capture HUD crop is the recorder default (−3.2% 1% lows at the 144 cap; target relaxed to 4%). On the first held-out matches round starts were all within 0.21 s, but kills (6/8) and deaths (10/11) missed the 95% exit, with no false events; you accepted that, and the fixes are in the [Backlog](#backlog-accuracy-and-speed). **Next: Phase 3b (minimap).**
+> **Status:** Phases 0 and 1 are done. Phase 1's OpenAI live checks ran (results below); the Anthropic live checks are **pending a key**. **Phase 2 is done.** The default recorder is WGC capture shrunk to 1080p inside the capture, at 30 fps, CQ 28. Uncapped it costs −4.3% median FPS; at the 144 cap there's no median loss. It writes 42 MB/min. Of its two carried items, the 1% lows at the cap were settled in Phase 3a; the full-match check hasn't been run yet. **Phase 3 is split into 3a (HUD capture cost, layout detection, readers, events, HUD accuracy) and 3b (minimap).** **Phase 3a is done** (2026-12-06): automatic HUD layout detection, readers on native-resolution crops, events, `valcoach replay` and a HUD accuracy harness. The in-capture HUD crop is the recorder default (−3.2% 1% lows at the 144 cap; target relaxed to 4%). On the first held-out matches round starts were all within 0.21 s, but kills (6/8) and deaths (10/11) missed the 95% exit, with no false events; you accepted that, and the fixes are in the [Backlog](#backlog-accuracy-and-speed). **Phase 3b is done** (2026-12-06): the minimap tracker runs at ~20 ms per frame (was 211) in 4 background workers, recognises the map from the minimap alone, tracks every minimap mode, and pauses when a match starts. Held out: position 0.58–0.67 m median, facing 0.9–1.8°, allies within 5 m 76% overall (Lotus alone 67%). A 44.5-minute recording is post-processed in 106 s (target < 5 min). **Next: Phase 4 (clipper + live wiring).**
 > Target design: [ARCHITECTURE.md](ARCHITECTURE.md). Settings: [SETTINGS.md](SETTINGS.md).
 > Nothing gets deleted without asking at that phase. Every deletion is marked **[ask]**.
 
@@ -518,14 +518,88 @@ Precision was 100% for kills and deaths (no false events); every miss is a misse
 
 **`record_matches.py` match-data download (fixed).** It now prints every step (connecting, listing your matches, each download), gives each request a 20 s timeout and 3 attempts with 5 s and 15 s waits (Riot's rate-limit wait capped at 60 s), checks again if Riot hasn't listed a just-finished match yet, and says up front how long it can take (usually 10–30 s, at most about 10 minutes). Ctrl+C during the download says how to resume. `--fetch-missing` downloads for every session that has none yet. The v0.1 client it replaces could wait silently: on a 429 it slept up to 120 s, up to 3 times, without a word. The hang couldn't be reproduced: the rerun took seconds.
 
-### Phase 3b: minimap (after 3a)
+## Phase 3b: minimap (done 2026-12-06; exit met, ally placement on Lotus alone below 71%, see 3b.5)
 
-- **Minimap tracker for every mode** (from S3): rotating + centered (yours) first, then the other three modes from short Range recordings made with those settings.
-- **Speed:** track only the windows around protected moments, only live-round frames (skip buy phase after spawn and dead/spectating time), rounds in parallel at below-normal priority, a lower tracking rate with interpolation.
-- **Pausing:** post-match work stops as soon as a new match starts and resumes after it ends.
-- **Ally icons:** detect them by portrait template and ring centre instead of colour blobs; add enemy icons.
-- **Layout:** the minimap's position, radius, mode and scale join `layout.json`.
-- **Exit (3b):** minimap position/facing errors reported per held-out match, ally placement above 71% within 5 m, and a 40-minute match post-processed in under 5 minutes.
+**Plan (as built, in order):** reuse the S3 model, then make it fast, windowed, pausable and general.
+1. `gamedata/maps.py`: the map list and each map's minimap image from valorant-api.com, cached in `%LOCALAPPDATA%\ValCoach\cache\gamedata\`. The map itself is recognised from the minimap (no Riot data in the app).
+2. `hud/minimap/`: `reference` (the floor image at 1/16, 1/8, 1/4), `geometry` (ring, centered?, map moves?), `tracker` (one model for all four modes), `icons` (ring-centre icons with facing arrows), `windows` (which frames), `run` (setup + parallel round jobs).
+3. `clipper/moments.py`: one definition of the protected moments and their windows, shared by the minimap now and live protection in Phase 4.
+4. `core/pause.py`: a cross-process pause signal that follows the match gate; every post-match loop checks it once per frame.
+5. `events/analyze.py`: the whole post-match pass of one recording, with the minimap overlapped with the HUD pass. `valcoach replay` uses it.
+6. `tools/minimap_accuracy.py` (v0.1, held-out, and a ~40-minute timing run) and `tools/video_to_hud.py` (turns the v0.1 video into a session folder, so dev and held-out data go through the same code).
+
+### 3b.1: tracker speed (211 → ~20 ms per frame)
+
+Measured on the v0.1 match while developing; every change kept the accuracy (median position error 0.6–0.7 m with every alive frame tracked):
+
+| Change | Why it helps |
+|---|---|
+| Local search at 1/8 (9 rotations), one position refinement at 1/4 | S3 ran everything at 1/4, about 16 calls of ~1 ms per frame; a 1/8 call costs 0.15 ms |
+| Rotation and position predicted from the last frames | a smaller rotation window holds the track |
+| Fast unmasked correlation (invalid pixels set to the template mean) | OpenCV's masked mode was 2.5× slower and less reliable at 1/8: small overlaps at the map's edge scored high |
+| When lost: the whole map at 1/16, best 4 candidates confirmed at 1/8 | S3 widened the local window instead and fell into wrong places it couldn't leave |
+| **Centered modes: the ring centre must be on the floor** (within 3 m of it) | it's where you stand; this removed most wrong locks (scores up to 0.47) |
+| The backward pass only over weak stretches, not the whole round | S3 tracked every round twice |
+| Icons filtered only in small boxes around coloured blobs | 2 ms → ~0.2 ms per frame |
+
+Per frame: ~13 ms of tracking; ~20 ms including decoding the native crop, the features and the icons. Workers run one thread each at below-normal priority, 4 at a time (`priority.POSTMATCH_WORKERS`).
+
+**Corrections found on the way** (development data only):
+- **Your icon is pale yellow** (saturation 60–110 on v0.1), so S3's `s > 110` caught only part of it; geometry needed 4+ rounds to find it. With `s > 55, v > 165` one round is enough (home in 96% of frames).
+- **No time lag.** An early run suggested the minimap shows a position 0.5 s after Riot records it. With the tracker fixed and readings interpolated between frames, both position and facing are best at zero shift (position median 0.70 m, facing 1.5°). The lag was an artifact of tracking errors on 34 samples; `run.LAG_S` stays as a constant at 0.
+- **The zoom is constant per map-image pixel, not per metre**: 0.37 on Haven (v0.1 and held-out) and on Lotus, whose map image has 4% fewer pixels per metre. The zoom hint for a new map tries both.
+- **The minimap floor colour rule stays.** Tighter rules traded floor hits for background hits about equally (85% vs 6% for S3's rule on v0.1); the see-through scenery behind the minimap is the noise, and the floor prior handles it better.
+- **Archive seeking:** seeking through the concat demuxer read everything before the seek point (a window at 10 min took 8.6 s). Each file is now opened on its own with the seek inside it (0.7 s), frame-exact across file boundaries (tested).
+
+### 3b.2: windows, the pipeline and pausing
+
+- **Windows** (`clipper/moments.py`): your kills and deaths −20…+4 s, round ends −12 s, round starts +8 s, merged, cut to the live round (clock start to round end) and to the time you're alive (after your death the minimap follows the teammate you spectate; a revive reopens it). `--full` tracks every alive live-round frame instead.
+- In practice the windows hold 73–82% of the alive frames (your kills and deaths spread over the round), so they save less than hoped; the budget is met either way (3b.4).
+- **Pipeline** (`events/analyze.py`): the HUD pass reads only the top bar, kill feed and bottom bar (it used to decode the minimap stream too). As soon as a round's end is 6 s behind the HUD pass, its windows go to the worker pool. Each match is set up on a background thread when its first round is in: geometry from sampled crops, then the map and zoom against every map image (the first stage spread over the workers), ~17–22 s per match. A gap of more than 2 minutes between rounds starts a new match (the held-out recording holds two, on different maps; both were recognised).
+- **Output:** per tracked frame your position (world metres and callout), facing, the score, and ally/enemy icons in map coordinates; merged into the 1 Hz ticks (`my_pos`, `my_callout`, `my_facing`, `allies_seen`, `enemies_seen`) and into your kill and death events.
+- **Pausing:** `PauseSignal` follows the gate (`follow_gate`); the HUD loop, the setup thread and every worker frame call `checkpoint()`, and the ffmpeg decoders stall on their full pipes meanwhile. Checked on v0.1: with the gate set LIVE for 10 s mid-run, the events and all 934 minimap frames came out identical, and the reported processing time excludes the pause. The orchestrator (Phase 4) drives the gate.
+- **Layout:** `Layout.minimap` holds the geometry (in reference px), the zoom per map and the mode; `analyze` takes it as a cache and updates it. `replay` and the tools don't write `layout.json`; the orchestrator will, for real matches.
+
+### 3b.3: every mode, ally and enemy icons
+
+- **One model for all four modes:** `o = c + k·R(θ)·(g − p)`. Rotating: θ is your facing. Fixed: θ is locked per round after the first confident frames (the layout remembers the mode). Centered: p is your position. Non-centered: your yellow icon is found and mapped through the same transform, and its arrow gives your facing. A fixed, non-centered map is static and only re-checked per frame.
+- **Detection:** centered = your icon sits at one spot; map moves = the floor changes between frames 1 s apart; rotating = the recovered rotation spreads within rounds. Non-centered viewports are the bounding circle of where the floor shows up.
+- **Checked on synthetic minimaps only** (`tests/minimap_synth.py`: procedural maps rendered in each mode, with see-through scenery and icons): position error < 0.6 m median and facing < 8° in all four modes. No real recordings with those settings exist; see the Backlog.
+- **Ally icons by ring centre:** at 1080p S3's colour blob is mostly the solid arrow (the thin ring is pale and blurred), about one icon radius off, and touching icons merged. Now a ring-shaped filter on a looser teal mask finds each icon's centre, separates touching icons, and the arrow gives each ally's facing. Enemy icons use the same detector in red.
+
+### 3b.4: speed and the 40-minute target
+
+| Recording | Rounds | Post-match time (HUD + minimap) |
+|---|---|---|
+| v0.1, 11 min, 1080p | 7 | **27 s** (HUD pass 16 s; was 100 s reading the full video) |
+| Held-out, 24.5 min, native 1440p, 2 matches | 13 | **62 s** |
+| 44.5 min built from the held-out files, native 1440p, cold start | 24 | **106 s** (target < 300 s: **met**) |
+
+The HUD pass is now the critical path (96 s of the 106 s, while 4 minimap workers run); the minimap work hides behind it.
+
+### 3b.5: held-out scoring and the 3b exit (2026-12-06)
+
+Held-out session `20261206-173224` (spent for HUD work in 3a, but never used for the minimap): two Swiftplay matches, Haven then Lotus, native 1440p. Scored once, as is. Errors at every kill moment where you were alive and a minimap frame was tracked:
+
+| | Haven (6 rounds) | Lotus (7 rounds) | v0.1 Haven (development) |
+|---|---|---|---|
+| Map recognised | yes, zoom 0.37 | yes, zoom 0.37 | yes, zoom 0.37 |
+| Kill moments inside the windows | 15 of 23 | 20 of 33 | 25 of 37 |
+| Position, median / p90 | **0.58 m** / 1.26 m | **0.67 m** / 1.33 m | 0.61 m / 1.29 m |
+| Position within 2 m / 5 m | 100% / 100% | 90% / 95% | 92% / 96% |
+| Facing, median | **1.8°** | **0.9°** | 1.7° |
+| Facing within 20° | 93% | 90% | 92% |
+| Allies: an icon within 5 m | **91%** | **67%** (80% of those in view) | 81% |
+| Allies: median error | 1.1 m | 1.3 m | 1.2 m |
+| Enemy icons within 5 m of an enemy | 5 of 6 | 0 of 2 | 1 of 1 |
+
+With every alive frame tracked (`--full`): Haven 0.65 m median (90% within 2 m), Lotus 0.62 m (92%); allies 84% and 70%.
+
+**Exit:**
+- Position and facing errors per held-out match: **reported** (above).
+- Ally placement above S3's 71% within 5 m: **met overall** (65 of 86 = 76% in the windows, 92 of 121 = 76% on every frame); Haven 91%, but **Lotus alone 67%** (9 of its 54 allies were outside the minimap's view, on a larger map).
+- A 40-minute match post-processed in under 5 minutes: **met** (106 s for 44.5 min, 24 rounds).
+- Pausing when a new match starts: built and checked (3b.2); fixed and non-centered minimaps: in code, checked on synthetic minimaps only.
 
 ## Phase 4: clipper/ + live wiring
 
@@ -590,6 +664,15 @@ Known misses and optimizations from finished phases. Per CLAUDE.md, "good enough
 
 **From Phase 3a's A/B** (3a.1):
 6. **The last 3% of 1% lows at the 144 cap.** Neither 2 fps nor tap-only helped, which points at the extra WGC capture sessions themselves. A single capture for all HUD regions (cropped on the GPU into several outputs) may recover it.
+
+**From Phase 3b** (3b.5):
+7. **Ally icons on Lotus: 67% within 5 m** (Haven 91%). 9 of 54 misses were allies outside the minimap's view on a larger map; the "other" misses (no icon near a visible ally) need a look on development footage: crowded icons, icons under the see-through scenery, or the teal mask on Lotus's colours.
+8. **Enemy icon precision.** Haven 5 of 6 within 5 m of a real enemy, Lotus 0 of 2: too few to judge; red map details and damage effects may pass the red mask. Check before Phase 4.5 relies on enemy sightings.
+9. **Window coverage.** The windows catch 61–68% of kill moments with a tracked frame, while holding 73–82% of the alive frames anyway. Tracking every alive frame (`--full`) costs little more and catches 84–94%; consider making it the default if the HUD pass stays the critical path.
+10. **The HUD pass is the critical path** (96 s of the 106 s for 44.5 min). Ideas: decode the three HUD streams in parallel, read the kill feed only when the top bar changes, a lower read rate between rounds.
+11. **~20 s of map recognition per new match.** Remember the last map's zoom grid, or try the previous match's map first.
+12. **Fixed and non-centered minimaps are checked only on synthetic minimaps.** The Range has no map image, so a real check needs a custom game on a real map with those settings, if you choose to record one.
+13. **A possible ~1 px offset of the player point** (the ring centre vs where Riot's coordinates land); measure on more held-out data before shifting anything.
 
 ## Deletion checklist
 

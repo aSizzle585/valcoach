@@ -17,6 +17,9 @@ NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 # Worker threads for analysis libraries (OpenCV, numpy BLAS) and CPU encoders.
 THREAD_CAP = 2
+# Post-match worker processes (minimap rounds in parallel), each single-threaded at below-normal
+# priority. Post-match work also pauses while a match is live (core/pause.py).
+POSTMATCH_WORKERS = 4
 # ffmpeg filter graphs run single-threaded: the work per frame is tiny and the game needs the cores.
 FFMPEG_GLOBAL_THREAD_ARGS = ["-filter_threads", "1", "-filter_complex_threads", "1"]
 

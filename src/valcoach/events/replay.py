@@ -5,8 +5,14 @@ Accepts
 - a recorder HUD archive folder (`hud_NNNNNN.mkv`, e.g. `buffer/hud/`),
 - a full-screen video file (development only: a downscaled recording isn't a native source).
 
-Writes `events.json` (events, the 1 Hz timeline, the layout used, timings) to the output folder and
-returns a short summary. Offline: no game, no network.
+Archives also go through the minimap (`events.analyze`): positions, facing and icons inside the
+windows around protected moments, merged into the ticks and your kill/death events. Map images
+come from the gamedata cache (downloaded once if missing; `minimap=False` skips the minimap).
+
+Writes `events.json` (events, the 1 Hz timeline, the minimap frames, the layout used, timings) to
+the output folder and returns a short summary. Offline apart from that one-time map download: no
+game, no Riot data. The detected minimap setup is not written to layout.json (the orchestrator
+does that for real matches).
 """
 
 from __future__ import annotations
@@ -57,7 +63,8 @@ def _video_layout(video: Path, ff: ffm.FFmpeg) -> Layout:
     return layout_detect.detect(frames) if frames else Layout.default((W, H))
 
 
-def replay(path: Path, out_dir: Path, ff: ffm.FFmpeg | None = None) -> dict:
+def replay(path: Path, out_dir: Path, ff: ffm.FFmpeg | None = None, minimap: bool = True,
+           full_minimap: bool = False, workers: int | None = None) -> dict:
     ff = ff or ffm.resolve()
     t0 = time.perf_counter()
     runs: list[tuple[str, object, Layout, float | None]] = []
@@ -75,24 +82,43 @@ def replay(path: Path, out_dir: Path, ff: ffm.FFmpeg | None = None) -> dict:
                 if len(sample) >= VERIFY_FRAMES:
                     break
             conf = layout_detect.verify(sample)
-            runs.append((f"archive t0={rec.t0:.1f}s", archive_views(rec, lay, ff=ff), lay, conf))
+            runs.append((f"archive t0={rec.t0:.1f}s", rec, lay, conf))
     else:
         raise FileNotFoundError(f"not a video, session or HUD archive folder: {path}")
 
     out = {"source": str(path), "recordings": []}
     total_frames = 0
-    for name, views, lay, conf in runs:
+    cache: dict = {}
+    for name, src, lay, conf in runs:
         r0 = time.perf_counter()
-        events, readings = build_from_views(views, full=True, keep_readings=True)
+        mm, timing = None, None
+        if isinstance(src, Recording):
+            from .analyze import analyze
+
+            a = analyze(src, lay, minimap=minimap, full_minimap=full_minimap, workers=workers,
+                        keep_readings=True, cache=cache, ff=ff)
+            events, readings, mm, timing = a.events, a.readings, a.minimap, a.timing
+        else:
+            events, readings = build_from_views(src, full=True, keep_readings=True)
         n = len(readings or [])
         total_frames += n
-        out["recordings"].append({
+        rec_out = {
             "name": name, "layout": lay.to_json(), "layout_check": None if conf is None else round(conf, 3),
-            "frames": n, "seconds": round(time.perf_counter() - r0, 1),
-            "counts": dict(Counter(e.kind for e in events.events)), **events.to_json()})
+            "frames": n, "seconds": round(time.perf_counter() - r0, 1), "timing": timing,
+            "counts": dict(Counter(e.kind for e in events.events)), **events.to_json()}
+        if mm is not None:
+            rec_out["minimap"] = {k: mm[k] for k in ("setups", "rotating", "rounds", "frames", "errors")}
+        out["recordings"].append(rec_out)
     out["seconds"] = round(time.perf_counter() - t0, 1)
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "events.json").write_text(json.dumps(out, indent=1), encoding="utf-8")
     return {"out": str(out_dir / "events.json"), "frames": total_frames, "seconds": out["seconds"],
-            "recordings": [{k: r[k] for k in ("name", "layout_check", "frames", "seconds", "counts")}
-                           for r in out["recordings"]]}
+            "recordings": [{**{k: r[k] for k in ("name", "layout_check", "frames", "seconds", "counts")},
+                            "minimap": _mm_summary(r.get("minimap"))} for r in out["recordings"]]}
+
+
+def _mm_summary(mm: dict | None) -> dict | None:
+    if not mm:
+        return None
+    return {"maps": [s["map"]["name"] for s in mm["setups"]], "rotating": mm["rotating"],
+            "frames": len(mm["frames"]), "tracked": sum(1 for f in mm["frames"] if "me" in f), "errors": mm["errors"]}
